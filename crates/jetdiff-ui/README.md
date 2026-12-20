@@ -28,7 +28,7 @@ gpui_platform::application().with_assets(Assets).run(move |cx| {
 });
 ```
 
-`jetdiff-ui` takes `gpui` without its default features and doesn't depend on `gpui_platform`, so the app that shows the views picks the platform and its features, and GPUI is built once.
+`jetdiff-ui` takes `gpui` without its default features and doesn't depend on `gpui_platform`, so the app that shows the views picks the platform and its features, and GPUI is built once. The check for a new jetdiff release, the only network call in the views, is behind the `self-update` feature, which is off by default. `settings_button` in `Settings` shows the Settings button in the keymap bar, for a window that has a `SettingsHost` around the views.
 
 `Settings` is a GPUI global that all the views read. The version is shown at the right of the keymap bar, and it is the version of the app that shows the views. `font_size` is where zoom starts, `fold_unchanged` closes the folds in each file that is loaded, and `unified` is the diff mode at startup.
 

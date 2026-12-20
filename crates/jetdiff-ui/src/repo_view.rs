@@ -420,6 +420,7 @@ impl Render for RepoView {
         let keymap_bar = keymap_bar(
             keys,
             version,
+            settings.settings_button,
             self.notification_slot.clone(),
             &theme.palette,
             self.scale,

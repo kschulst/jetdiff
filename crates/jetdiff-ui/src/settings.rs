@@ -24,6 +24,9 @@ pub struct Settings {
     pub version: &'static str,
     /// Only `?` and the notifications in the keymap bar, without the version.
     pub compact_keymap_bar: bool,
+    /// The keymap bar has a Settings button. Only for a window with a `SettingsHost`, which is
+    /// what opens the dialog.
+    pub settings_button: bool,
 }
 
 impl Global for Settings {}
@@ -46,6 +49,7 @@ impl Settings {
             },
             version,
             compact_keymap_bar: false,
+            settings_button: false,
         }
     }
 }

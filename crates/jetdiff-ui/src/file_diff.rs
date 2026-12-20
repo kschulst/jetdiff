@@ -686,6 +686,7 @@ impl Render for FileDiffView {
             keymap_bar(
                 &DIFF_KEYMAP_BAR,
                 cx.global::<Settings>().version,
+                cx.global::<Settings>().settings_button,
                 self.notification_slot.clone(),
                 &theme.palette,
                 scale,

@@ -16,7 +16,10 @@ pub fn run(content: Content, title: String, config: Config) {
         .run(move |cx: &mut App| {
             bind_keys(cx);
             load_font(cx);
-            cx.set_global(Settings::new(&config, env!("CARGO_PKG_VERSION")));
+            cx.set_global(Settings {
+                settings_button: true,
+                ..Settings::new(&config, env!("CARGO_PKG_VERSION"))
+            });
             match content {
                 Content::FilePair(file_pair, diff) => {
                     open(cx, title, move |cx| FilePairView::new(file_pair, *diff, cx))

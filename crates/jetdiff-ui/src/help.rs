@@ -37,6 +37,7 @@ const POPUP_TEXT_SIZE: f32 = 13.;
 pub fn keymap_bar(
     keys: &[Keys],
     version: &str,
+    settings_button: bool,
     notification_slot: Entity<NotificationSlotView>,
     palette: &UiPalette,
     scale: f32,
@@ -66,16 +67,19 @@ pub fn keymap_bar(
                 .child(div().ml(scaled(LABEL_GAP)).child(what))
         }))
         .child(div().flex_1())
-        .child(
-            div()
-                .id("settings")
-                .cursor_pointer()
-                .hover(|style| style.text_color(palette.primary))
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::settings_dialog::OpenSettings), cx)
-                })
-                .child("Settings"),
-        )
+        .when(settings_button, |bar| {
+            bar.child(
+                div()
+                    .id("settings")
+                    .debug_selector(|| "settings".into())
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.primary))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::settings_dialog::OpenSettings), cx)
+                    })
+                    .child("Settings"),
+            )
+        })
         .child(div().flex_none().child(version.to_owned()));
     div()
         .relative()
