@@ -12,15 +12,18 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, Render, Subscription, Task, Window,
     actions, div, prelude::*,
 };
-use jetdiff_app::help::{DIFF_KEYMAP_BAR, WALKTHROUGH_KEYMAP_BAR};
+use jetdiff_app::help::{COMPACT_KEYMAP_BAR, DIFF_KEYMAP_BAR, WALKTHROUGH_KEYMAP_BAR};
 use jetdiff_app::{
-    Applied, Commits, DiskChange, Notification, ReadJob, RepoSource, Show, Shown, empty_diff,
+    Applied, Commits, DiskChange, Notification, PastLastHunk, ReadJob, RepoSource, Show, Shown,
+    empty_diff,
 };
 use jetdiff_viewmodel::metrics::FONT_SIZE;
 
 use crate::commit_list::{CommitList, SelectRow};
 use crate::confirm_dialog::confirm_dialog;
-use crate::file_diff::{FileDiffView, ResetZoom, Rollback, ZoomIn, ZoomOut, Zoomed};
+use crate::file_diff::{
+    CommentWritten, FileDiffView, ResetZoom, Rollback, ZoomIn, ZoomOut, Zoomed,
+};
 use crate::file_tree::{FileTree, Selection};
 use crate::help::{HideHelp, ToggleHelp, keymap_bar};
 use crate::key_bindings::KEY_CONTEXT;
@@ -43,9 +46,23 @@ actions!(
         NextCommit,
         PrevCommit,
         ToggleWalkthrough,
-        SourceReload
+        ToggleFileList,
+        SourceReload,
+        JumpToSource
     ]
 );
+
+#[derive(Clone, Copy)]
+enum Landing {
+    Hunk(usize),
+    LastHunk,
+}
+
+/// The file on disk and the line, 1-based, for whoever embeds the view to open in an editor.
+pub struct OpenSource {
+    pub path: std::path::PathBuf,
+    pub line: usize,
+}
 
 pub struct RepoView {
     repo_source: RepoSource,
@@ -56,8 +73,8 @@ pub struct RepoView {
     /// Only for a folder, not for a commit or a PR.
     commits: Option<Entity<CommitList>>,
     walkthrough: Option<walkthrough::OpenWalkthrough>,
-    /// The hunk the diff lands on once the file opened from the walkthrough is loaded.
-    landing: Option<usize>,
+    /// Where the diff lands once the next file is loaded.
+    landing: Option<Landing>,
     /// The popup over the diff, about the walkthrough.
     question: Option<walkthrough::Question>,
     scale: f32,
@@ -92,6 +109,19 @@ impl RepoView {
                 this.zoomed(e.font_size, cx)
             }),
             cx.subscribe(&diff, |this, _, e: &Rollback, cx| this.rollback(e, cx)),
+            cx.subscribe(&diff, |this, _, e: &PastLastHunk, cx| {
+                this.past_last_hunk(e, cx)
+            }),
+            // On with the path from the repo's root, which only the repo view knows
+            cx.subscribe(&diff, |this, _, e: &CommentWritten, cx| {
+                let Some(path) = this.repo_source.repos().on_disk(&e.path) else {
+                    return;
+                };
+                cx.emit(CommentWritten {
+                    path: path.display().to_string(),
+                    ..e.clone()
+                })
+            }),
         ];
 
         let (mut commit_list, mut watcher) = (None, None);
@@ -167,6 +197,16 @@ impl RepoView {
         self.read(job, cx);
     }
 
+    fn jump_to_source(&mut self, _: &JumpToSource, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, line)) = self.diff.read(cx).source_location() else {
+            return;
+        };
+        let Some(path) = self.repo_source.repos().on_disk(&path) else {
+            return;
+        };
+        cx.emit(OpenSource { path, line });
+    }
+
     fn changed_on_disk(&mut self, change: DiskChange, cx: &mut Context<Self>) {
         let job = self.repo_source.changed_on_disk(change);
         self.read(job, cx);
@@ -227,9 +267,34 @@ impl RepoView {
     fn load(&mut self, cx: &mut Context<Self>) {
         let show = self.repo_source.load(self.selection.read(cx).0);
         self.show(show, cx);
-        if let Some(hunk) = self.landing.take() {
-            self.diff.update(cx, |diff, cx| diff.land_on_hunk(hunk, cx));
+        match self.landing.take() {
+            Some(Landing::Hunk(hunk)) => {
+                self.diff.update(cx, |diff, cx| diff.land_on_hunk(hunk, cx))
+            }
+            Some(Landing::LastHunk) => self.diff.update(cx, |diff, cx| diff.land_on_last_hunk(cx)),
+            None => {}
         }
+    }
+
+    fn past_last_hunk(&mut self, past: &PastLastHunk, cx: &mut Context<Self>) {
+        let Some(next) = self.files.read(cx).next_file(past.forward(), cx) else {
+            // A file that is added later gets the hint first
+            self.diff.update(cx, |diff, _| diff.forget_past_last_hunk());
+            return;
+        };
+        if !past.goes_on() {
+            self.notification_slot.update(cx, |slot, cx| {
+                slot.show_brief(Notification::info(past.hint()), cx)
+            });
+            return;
+        }
+        self.landing = Some(if past.forward() {
+            Landing::Hunk(0)
+        } else {
+            Landing::LastHunk
+        });
+        self.selection
+            .update(cx, |selection, cx| selection.set(Some(next), cx));
     }
 
     /// If it is the same file as before, with new content, the cursor and scroll are kept.
@@ -318,6 +383,10 @@ impl RepoView {
     }
 }
 
+impl gpui::EventEmitter<OpenSource> for RepoView {}
+
+impl gpui::EventEmitter<CommentWritten> for RepoView {}
+
 /// The walkthrough when it is shown, since the diff isn't drawn then. Focus on what isn't drawn
 /// takes the keys away from the view.
 impl Focusable for RepoView {
@@ -336,13 +405,21 @@ impl Render for RepoView {
         let question = self.question.map(|question| {
             confirm_dialog(self.question_text(question, cx), &theme.palette, self.scale)
         });
-        let keys = match walkthrough {
-            Some(_) => WALKTHROUGH_KEYMAP_BAR.as_slice(),
-            None => DIFF_KEYMAP_BAR.as_slice(),
+        let settings = cx.global::<Settings>();
+        let keys = match (walkthrough.is_some(), settings.compact_keymap_bar) {
+            (true, false) => WALKTHROUGH_KEYMAP_BAR.as_slice(),
+            (true, true) => &[],
+            (false, false) => DIFF_KEYMAP_BAR.as_slice(),
+            (false, true) => COMPACT_KEYMAP_BAR.as_slice(),
+        };
+        let version = if settings.compact_keymap_bar {
+            ""
+        } else {
+            settings.version
         };
         let keymap_bar = keymap_bar(
             keys,
-            cx.global::<Settings>().version,
+            version,
             self.notification_slot.clone(),
             &theme.palette,
             self.scale,
@@ -367,8 +444,13 @@ impl Render for RepoView {
                     .child(div().flex_1().min_h_0().child(main))
                     .child(keymap_bar),
             );
+        let context = if self.diff.read(cx).is_writing_comment() {
+            "jetdiff_comment"
+        } else {
+            KEY_CONTEXT
+        };
         div()
-            .key_context(KEY_CONTEXT)
+            .key_context(context)
             .relative()
             .size_full()
             .flex()
@@ -382,7 +464,12 @@ impl Render for RepoView {
             .on_action(cx.listener(Self::focus_down))
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::toggle_side_panel))
+            .on_action(cx.listener(|_, _: &ToggleFileList, window, cx| {
+                cx.update_global::<Settings, _>(|s, _| s.flat_file_list = !s.flat_file_list);
+                window.refresh();
+            }))
             .on_action(cx.listener(Self::source_reload))
+            .on_action(cx.listener(Self::jump_to_source))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| {
                 this.files.update(cx, |t, cx| t.step(true, cx))
             }))

@@ -27,6 +27,9 @@ const INDENT: f32 = ICON_SLOT;
 const ROW_HEIGHT: f32 = 26.;
 const GUIDE_LINE_WIDTH: f32 = 1.;
 const REPO_GAP: f32 = 12.;
+/// The folder after the name in the flat list takes at most this much of the width, and is cut
+/// at the end, so a deep path doesn't make the side panel as wide as the tree.
+const MAX_FOLDER_WIDTH: f32 = 140.;
 
 fn gap_above(i: usize, row: &Row) -> f32 {
     if i > 0 && matches!(row.kind, RowKind::Dir { repo: true, .. }) {
@@ -55,6 +58,8 @@ pub struct FileTree {
     scale: f32,
     /// The width the content needs, unscaled. Recomputed when the changed files are replaced.
     content_width: Option<f32>,
+    /// Follows `Settings::flat_file_list`, which `t` switches for all views at once.
+    flat: bool,
     focus: FocusHandle,
     _selection: Subscription,
 }
@@ -68,6 +73,7 @@ impl FileTree {
             selection,
             scale: 1.,
             content_width: None,
+            flat: false,
             focus: cx.focus_handle(),
             _selection: observe,
         }
@@ -87,10 +93,7 @@ impl FileTree {
     }
 
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(file) = self.selection.read(cx).0 else {
-            return;
-        };
-        if let Some(next) = self.files.next_file(file, forward) {
+        if let Some(next) = self.next_file(forward, cx) {
             self.selection.update(cx, |s, cx| s.set(Some(next), cx));
         }
     }
@@ -126,6 +129,11 @@ impl FileTree {
         });
     }
 
+    /// Where `step` goes.
+    pub fn next_file(&self, forward: bool, cx: &App) -> Option<usize> {
+        self.files.next_file(self.selection.read(cx).0?, forward)
+    }
+
     /// The selected file becomes visible, also when it was selected with the keyboard in a closed folder.
     fn reveal(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.selection.read(cx).0 else {
@@ -151,12 +159,33 @@ impl FileTree {
         }
     }
 
+    fn follow_flat_setting(&mut self, cx: &App) {
+        let flat = cx.global::<Settings>().flat_file_list;
+        if flat == self.flat {
+            return;
+        }
+        self.flat = flat;
+        self.files.set_flat(flat);
+        self.refresh_rows();
+        self.content_width = None;
+        if let Some(row) = self
+            .selection
+            .read(cx)
+            .0
+            .and_then(|file| self.files.reveal(file))
+        {
+            self.reveal_row(row);
+        }
+    }
+
     /// The width the content needs, unscaled, measured in the font the rows use. `None` without
     /// changed files.
-    pub fn content_width(&mut self, window: &Window) -> Option<f32> {
+    pub fn content_width(&mut self, window: &Window, cx: &App) -> Option<f32> {
+        self.follow_flat_setting(cx);
         if self.files.changed_files().is_empty() {
             return None;
         }
+        let flat = self.flat;
         Some(*self.content_width.get_or_insert_with(|| {
             let measure = |text: &str| {
                 let run = TextRun {
@@ -175,6 +204,7 @@ impl FileTree {
             content_width(
                 self.files.changed_files(),
                 &self.files.rows_all_open(),
+                flat,
                 measure,
             )
         }))
@@ -276,14 +306,28 @@ impl FileTree {
                 .child(name.clone()),
             &RowKind::File(file) => {
                 let file = &self.files.changed_files()[file];
+                let folder = self
+                    .flat
+                    .then(|| folder(&file.path))
+                    .filter(|f| !f.is_empty());
                 base.child(icon(file_icon(&file.path)))
                     .child(
                         div()
+                            .flex_none()
                             .text_color(Self::status_color(&theme, file.status))
                             .child(file_name(&file.path).to_owned()),
                     )
                     .when_some(file.renamed_from_label(), |row, from| {
-                        row.child(div().text_color(palette.muted).child(from))
+                        row.child(div().flex_none().text_color(palette.muted).child(from))
+                    })
+                    .when_some(folder, |row, folder| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(palette.muted)
+                                .child(folder.to_owned()),
+                        )
                     })
             }
         };
@@ -304,6 +348,7 @@ impl Focusable for FileTree {
 
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_flat_setting(cx);
         let focused = self.focus.is_focused(window);
         div()
             .size_full()
@@ -325,10 +370,15 @@ impl Render for FileTree {
     }
 }
 
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
 /// The width that fits all rows with all folders open, unscaled.
 fn content_width(
     changed_files: &[ChangedFile],
     rows: &[Row],
+    flat: bool,
     measure: impl Fn(&str) -> f32,
 ) -> f32 {
     rows.iter()
@@ -341,7 +391,12 @@ fn content_width(
                     let from = file
                         .renamed_from_label()
                         .map_or(0., |label| GAP + measure(&label));
-                    ICON_SLOT + measure(file_name(&file.path)) + from
+                    let folder = match folder(&file.path) {
+                        "" => 0.,
+                        folder if flat => GAP + measure(folder).min(MAX_FOLDER_WIDTH),
+                        _ => 0.,
+                    };
+                    ICON_SLOT + measure(file_name(&file.path)) + from + folder
                 }
             };
             PAD_LEFT + row.depth as f32 * INDENT + content
@@ -397,10 +452,32 @@ mod tests {
         let edges = PAD_LEFT + PAD_RIGHT;
         // The folder `source` is wider than `a.rs` one level in
         let folder = 2. * ICON_SLOT + 60.;
-        let width = |files: &[ChangedFile]| content_width(files, &Tree::new(files).rows(), measure);
+        let width =
+            |files: &[ChangedFile]| content_width(files, &Tree::new(files).rows(), false, measure);
         assert_eq!(width(&[changed_file("source/a.rs")]), edges + folder);
         let long = format!("src/{}.rs", "x".repeat(17));
         let file = INDENT + ICON_SLOT + 200.;
         assert_eq!(width(&[changed_file(&long)]), edges + file);
+    }
+
+    #[test]
+    fn flat_width_cuts_the_folder() {
+        let changed_file = |path: &str| ChangedFile {
+            path: path.into(),
+            renamed_from: None,
+            status: FileStatus::Modified,
+        };
+        let measure = |text: &str| text.chars().count() as f32 * 10.;
+        let edges = PAD_LEFT + PAD_RIGHT;
+        let flat_width = |files: &[ChangedFile]| {
+            let mut tree = Tree::new(files);
+            tree.set_flat(true);
+            content_width(files, &tree.rows(), true, measure)
+        };
+        let deep = format!("{}/a.rs", "x".repeat(40));
+        let width = ICON_SLOT + 40. + GAP + MAX_FOLDER_WIDTH;
+        assert_eq!(flat_width(&[changed_file(&deep)]), edges + width);
+        let top = ICON_SLOT + 40.;
+        assert_eq!(flat_width(&[changed_file("a.rs")]), edges + top);
     }
 }

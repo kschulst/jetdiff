@@ -9,9 +9,10 @@ license = "Apache-2.0"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The Metal Toolchain is missing locally, so the shaders are compiled at startup. font-kit is the text system on macOS
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit", "wayland", "x11"] }
+# No default features, so an app that embeds jetdiff-ui picks the platforms and builds GPUI once.
+# The jetdiff binary turns them on in its gui feature.
+gpui = { version = "0.3.0", default-features = false }
+gpui_platform = { version = "0.3.0", default-features = false }
 
 # The golden fixture for DiffTooBig runs Myers up to the threshold, which takes over 30 s unoptimized
 [profile.test]

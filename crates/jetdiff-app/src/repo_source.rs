@@ -68,17 +68,25 @@ impl RepoSource {
     /// The repo or worktree `dir` is in, with the commit list. Starts on Branch, or on Local changes
     /// when the branch has no commits of its own.
     pub fn open(dir: &Path) -> Result<(Self, Commits), String> {
-        let root = RepoRoot {
+        Ok(Self::from_open_job(Self::open_job(dir).run()?))
+    }
+
+    /// `open` in two parts, so an app can run git in the background, since a `RepoSource` can't
+    /// be sent there.
+    pub fn open_job(dir: &Path) -> ReadJob {
+        Self::branch_job(vec![RepoRoot {
             name: None,
             folder: dir.to_owned(),
-        };
-        let (source, histories) = Self::open_branch(vec![root])?;
-        let mut commits = histories.into_iter();
-        let commits = match commits.next() {
+        }])
+    }
+
+    pub fn from_open_job(read: RepoRead) -> (Self, Commits) {
+        let (source, histories) = Self::from_branch_read(read);
+        let commits = match histories.into_iter().next() {
             Some(history) => Commits::new(history.branch_name, history.history),
             None => Commits::new(None, Default::default()),
         };
-        Ok((source, commits))
+        (source, commits)
     }
 
     /// Branch in each of `repos`, the repos in the workspace `dir`, in one file tree. Starts on the
@@ -98,23 +106,26 @@ impl RepoSource {
                 folder,
             })
             .collect();
-        let (source, histories) = Self::open_branch(roots)?;
+        let (source, histories) = Self::from_branch_read(Self::branch_job(roots).run()?);
         Ok((source, Commits::workspace(folder_name(dir), histories)))
     }
 
-    fn open_branch(roots: Vec<RepoRoot>) -> Result<(Self, Vec<RepoHistory>), String> {
-        let job = ReadJob {
+    fn branch_job(roots: Vec<RepoRoot>) -> ReadJob {
+        ReadJob {
             opened: Opened::Branch(roots),
             selected: Selected::branch(),
             trigger: Trigger::SelectionChanged,
-        };
+        }
+    }
+
+    fn from_branch_read(read: RepoRead) -> (Self, Vec<RepoHistory>) {
         let RepoRead {
             selected,
             repos,
             changed_files,
             histories,
             ..
-        } = job.run()?;
+        } = read;
         // Later reads start from each repo's root, which stays when a subfolder it was opened in goes
         let roots = repos
             .each()
@@ -131,7 +142,7 @@ impl RepoSource {
             changed_files: changed_files.into(),
             shown: None,
         };
-        Ok((source, histories))
+        (source, histories)
     }
 
     /// The file tree of the changed files, with the repos at the top in a workspace.

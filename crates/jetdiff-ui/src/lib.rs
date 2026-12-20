@@ -30,14 +30,15 @@ mod theme;
 mod walkthrough_view;
 mod watcher;
 
-pub use file_diff::{ResetZoom, ToggleDiffMode, ZoomIn, ZoomOut};
+pub use file_diff::{CommentWritten, ResetZoom, ToggleDiffMode, ZoomIn, ZoomOut};
 pub use file_pair_view::FilePairView;
 pub use help::{HideHelp, ToggleHelp};
 pub use icons::Assets;
 pub use key_bindings::{KEY_CONTEXT, Quit, key_bindings};
 pub use repo_view::{
-    FocusDown, FocusLeft, FocusRight, FocusUp, NextCommit, NextFile, PrevCommit, PrevFile,
-    RepoView, SourceReload, ToggleSidePanel, ToggleWalkthrough,
+    FocusDown, FocusLeft, FocusRight, FocusUp, JumpToSource, NextCommit, NextFile, OpenSource,
+    PrevCommit, PrevFile, RepoView, SourceReload, ToggleFileList, ToggleSidePanel,
+    ToggleWalkthrough,
 };
 pub use settings::Settings;
 pub use text::load_font;

@@ -45,6 +45,8 @@ pub struct Tree {
     workspace: bool,
     /// The files in the order the tree shows them, for next and previous file.
     order: Vec<usize>,
+    /// Only the files, in the same order, without the folders.
+    flat: bool,
 }
 
 impl Tree {
@@ -95,6 +97,7 @@ impl Tree {
             closed_folders: HashSet::new(),
             workspace,
             order,
+            flat: false,
         }
     }
 
@@ -103,11 +106,27 @@ impl Tree {
         let closed_folders = std::mem::take(&mut self.closed_folders);
         *self = Self {
             closed_folders,
+            flat: self.flat,
             ..Self::build(files, self.workspace)
         };
     }
 
+    pub fn set_flat(&mut self, flat: bool) {
+        self.flat = flat;
+    }
+
+    pub fn flat(&self) -> bool {
+        self.flat
+    }
+
     pub fn rows(&self) -> Vec<Row> {
+        if self.flat {
+            let file = |&f| Row {
+                depth: 0,
+                kind: RowKind::File(f),
+            };
+            return self.order.iter().map(file).collect();
+        }
         let mut rows = Vec::new();
         self.push_rows(&self.root, 0, &mut rows);
         rows
@@ -325,6 +344,19 @@ mod tests {
         let files = changed_files(&["a/x.rs", "a/z.rs", "b/y.rs"]);
         tree.rebuild(&files);
         assert_eq!(show(&tree, &files), ["a (2)", "b (1)", "  b/y.rs"]);
+    }
+
+    #[test]
+    fn flat_keeps_the_order_without_folders() {
+        let files = changed_files(&["b.rs", "src/z.rs", "src/a.rs"]);
+        let mut tree = Tree::new(&files);
+        tree.toggle("src");
+        tree.set_flat(true);
+        assert_eq!(show(&tree, &files), ["src/a.rs", "src/z.rs", "b.rs"]);
+        tree.rebuild(&files);
+        assert_eq!(show(&tree, &files).len(), 3);
+        tree.set_flat(false);
+        assert_eq!(show(&tree, &files), ["src (2)", "b.rs"]);
     }
 
     #[test]

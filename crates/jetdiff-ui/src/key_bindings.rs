@@ -9,8 +9,8 @@ use jetdiff_app::{AppCommand, BINDINGS};
 use crate::file_diff::{ResetZoom, ToggleDiffMode, ZoomIn, ZoomOut};
 use crate::help::{HideHelp, ToggleHelp};
 use crate::repo_view::{
-    FocusDown, FocusLeft, FocusRight, FocusUp, NextCommit, NextFile, PrevCommit, PrevFile,
-    SourceReload, ToggleSidePanel, ToggleWalkthrough,
+    FocusDown, FocusLeft, FocusRight, FocusUp, JumpToSource, NextCommit, NextFile, PrevCommit,
+    PrevFile, SourceReload, ToggleFileList, ToggleSidePanel, ToggleWalkthrough,
 };
 
 pub const KEY_CONTEXT: &str = "jetdiff";
@@ -58,6 +58,8 @@ fn action(command: AppCommand) -> Box<dyn Action> {
         AppCommand::SourceReload => Box::new(SourceReload),
         AppCommand::ToggleHelp => Box::new(ToggleHelp),
         AppCommand::HideHelp => Box::new(HideHelp),
+        AppCommand::JumpToSource => Box::new(JumpToSource),
+        AppCommand::ToggleFileList => Box::new(ToggleFileList),
         AppCommand::Quit => Box::new(Quit),
     }
 }

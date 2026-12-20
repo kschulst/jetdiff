@@ -17,9 +17,13 @@ pub struct Settings {
     /// The diff mode at startup. `v` switches.
     pub unified: bool,
     pub side_panel_open: bool,
+    /// Only the files in the side panel, without the folders. `t` switches for all views.
+    pub flat_file_list: bool,
     pub walkthrough: Writer,
     /// Shown at the right of the keymap bar.
     pub version: &'static str,
+    /// Only `?` and the notifications in the keymap bar, without the version.
+    pub compact_keymap_bar: bool,
 }
 
 impl Global for Settings {}
@@ -34,12 +38,14 @@ impl Settings {
             fold_unchanged: config.fold_unchanged,
             unified: config.unified,
             side_panel_open: config.side_panel.open,
+            flat_file_list: false,
             walkthrough: Writer {
                 command: config.walkthrough.command.clone(),
                 model: config.walkthrough.model.clone(),
                 language: config.walkthrough.language.clone(),
             },
             version,
+            compact_keymap_bar: false,
         }
     }
 }

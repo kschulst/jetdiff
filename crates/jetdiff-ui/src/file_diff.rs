@@ -2,6 +2,7 @@
 //! This is where the parts that need GPUI live: keys, mouse, animation toward the target and zoom.
 //! The diff header sits above it.
 
+mod comments;
 mod diff_header;
 mod file_controls;
 mod split_share;
@@ -10,13 +11,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Window,
-    actions, canvas, div, prelude::*, px,
+    ClipboardItem, Context, ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent,
+    Window, actions, canvas, div, prelude::*, px,
 };
 use jetdiff_app::help::DIFF_KEYMAP_BAR;
 use jetdiff_app::{
-    Notification, Overlay, OverlaySlot, RollbackRequest, cursor_location, rollback_request,
+    Notification, Overlay, OverlaySlot, PastLastHunk, PastLastHunkMemory, RollbackRequest,
+    cursor_location, rollback_request,
 };
 use jetdiff_core::side::Side;
 use jetdiff_viewmodel::metrics::{FONT_SIZE, zoomed};
@@ -24,6 +26,8 @@ use jetdiff_viewmodel::{
     Command, DiffMode, FileDiff, FoldId, Horizontal, HunkMinimapMark, KeyParser, ModeState, Parsed,
     PointerTarget, ScrollAnimator, SplitRows, SplitShare, Viewport, hunk_minimap_marks,
 };
+
+pub use comments::CommentWritten;
 
 use crate::NAV_ANIMATION_MS;
 use crate::code_viewer::{self, CodeLayout, Painter, Shared};
@@ -69,6 +73,10 @@ pub struct FileDiffView {
     /// Right is a file in Local changes, so hunks can be rolled back.
     can_rollback: bool,
     overlay: OverlaySlot,
+    past_last_hunk: PastLastHunkMemory,
+    draft: Option<comments::Draft>,
+    /// For every file, so they show again when you come back to one.
+    sent: Vec<comments::Sent>,
     /// Left and Right path for `y`. Empty when there is no file.
     paths: [String; 2],
     /// Owned by whoever makes the diff, and drawn above the keymap bar.
@@ -116,6 +124,9 @@ impl FileDiffView {
             hunk_minimap_marks: Rc::new([Vec::new(), Vec::new()]),
             can_rollback: false,
             overlay: OverlaySlot::default(),
+            past_last_hunk: PastLastHunkMemory::default(),
+            draft: None,
+            sent: Vec::new(),
             paths,
             notification_slot,
             draws_keymap_bar: false,
@@ -124,6 +135,17 @@ impl FileDiffView {
         };
         view.scale_notifications(cx);
         view
+    }
+
+    /// The cursor's line in Right, the file on disk in Branch and Local changes, 1-based.
+    pub(crate) fn source_location(&self) -> Option<(String, usize)> {
+        let cursor = self.mode.cursor_location();
+        let line = match cursor.side {
+            Side::Right => cursor.line,
+            Side::Left => self.mode.diff().mapping().transfer(Side::Left, cursor.line),
+        };
+        let path = &self.paths[1];
+        (!path.is_empty()).then(|| (path.clone(), line + 1))
     }
 
     pub fn set_can_rollback(&mut self, can_rollback: bool) {
@@ -145,9 +167,20 @@ impl FileDiffView {
         cx.notify();
     }
 
+    pub fn forget_past_last_hunk(&mut self) {
+        self.past_last_hunk.forget();
+    }
+
+    pub fn land_on_last_hunk(&mut self, cx: &mut Context<Self>) {
+        if let Some(last) = self.mode.diff().hunks().len().checked_sub(1) {
+            self.land_on_hunk(last, cx);
+        }
+    }
+
     /// A new file in the same view. Zoom is kept; cursor and scroll start over.
     pub fn set_diff(&mut self, diff: FileDiff, paths: [String; 2], cx: &mut Context<Self>) {
         self.overlay.cancel_rollback();
+        self.draft = None;
         self.paths = paths;
         self.max_cols = diff.max_display_width();
         self.mode = DiffMode::new(
@@ -158,6 +191,7 @@ impl FileDiffView {
         );
         self.scroll = ScrollAnimator::new(NAV_ANIMATION_MS);
         self.keys.reset();
+        self.past_last_hunk.forget();
         self.initialized = false;
         self.landing = None;
         self.shared.clear();
@@ -172,6 +206,7 @@ impl FileDiffView {
             return;
         };
         self.overlay.cancel_rollback();
+        self.past_last_hunk.forget();
         self.paths = paths;
         self.max_cols = diff.max_display_width();
         self.scroll.stop(self.mode.scroll_mut());
@@ -194,6 +229,7 @@ impl FileDiffView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.past_last_hunk.forget();
         // Added and deleted files are always shown Unified, so `v` does nothing there
         if !self.mode.diff().can_split() {
             return;
@@ -291,6 +327,7 @@ impl FileDiffView {
     }
 
     fn execute(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.past_last_hunk.before(cmd);
         let size = match cmd {
             Command::ZoomIn => Some(zoomed(self.font_size, 1.)),
             Command::ZoomOut => Some(zoomed(self.font_size, -1.)),
@@ -323,6 +360,10 @@ impl FileDiffView {
             return;
         };
         let out = self.mode.execute(cmd, vp, self.horizontal());
+        // Whoever has the files goes on to the next one
+        if let Some(past) = self.past_last_hunk.after(cmd, out.changed) {
+            cx.emit(past);
+        }
         if let (Command::ToggleFolds, true) = (cmd, out.changed) {
             let closed = self.mode.any_fold_closed();
             self.fold_unchanged = closed;
@@ -364,6 +405,7 @@ impl FileDiffView {
     /// Comes as an action, so `?` also works when the tree has focus. Cancels the rollback, which
     /// otherwise doesn't see the key.
     pub(crate) fn toggle_help(&mut self, _: &ToggleHelp, _: &mut Window, cx: &mut Context<Self>) {
+        self.past_last_hunk.forget();
         self.overlay.toggle_help();
         cx.notify();
     }
@@ -430,6 +472,18 @@ impl FileDiffView {
             cx.notify();
             return;
         }
+        if self.draft.is_some() {
+            if self.comment_key(&ev.keystroke, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if ev.keystroke.key == "c" && !ev.keystroke.modifiers.modified() {
+            self.keys.reset();
+            self.start_comment(cx);
+            cx.stop_propagation();
+            return;
+        }
         match self.keys.feed(to_key(&ev.keystroke)) {
             Parsed::Command(cmd) => {
                 self.execute(cmd, window, cx);
@@ -475,6 +529,7 @@ impl FileDiffView {
         };
         let delta = ev.delta.pixel_delta(px(viewport.line_height));
         let (delta_x, delta_y) = (f32::from(delta.x), f32::from(delta.y));
+        self.past_last_hunk.forget();
         self.scroll.stop(self.mode.scroll_mut());
         if delta_y != 0. {
             let (bounds, split_share, x) =
@@ -494,7 +549,12 @@ impl FileDiffView {
     /// (`DiffLineSeparatorRenderer.doAction`).
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // The comment stays where it was begun
+        if self.draft.is_some() {
+            return;
+        }
         self.keys.reset();
+        self.past_last_hunk.forget();
         self.overlay.close();
         let Some(target) = self.hit(ev.position) else {
             return;
@@ -505,6 +565,9 @@ impl FileDiffView {
             self.execute(Command::FoldOpen, window, cx);
         }
         self.scroll.jump(self.mode.scroll());
+        if ev.click_count == 2 {
+            self.start_comment(cx);
+        }
         cx.notify();
     }
 
@@ -554,7 +617,9 @@ impl FileDiffView {
 }
 
 impl EventEmitter<Zoomed> for FileDiffView {}
+impl EventEmitter<PastLastHunk> for FileDiffView {}
 impl EventEmitter<Rollback> for FileDiffView {}
+impl EventEmitter<CommentWritten> for FileDiffView {}
 
 impl Focusable for FileDiffView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
@@ -590,18 +655,29 @@ impl Render for FileDiffView {
         });
         let hovered = self.mode.hovered_fold().is_some();
         let shared = self.shared.clone();
+        let input = self
+            .is_writing_comment()
+            .then(|| (cx.entity(), self.focus.clone()));
         let code = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 if let Some(painter) = &painter {
                     painter.paint(bounds, &shared, window, cx);
                 }
+                if let Some((view, focus)) = &input {
+                    let handler = ElementInputHandler::new(bounds, view.clone());
+                    window.handle_input(focus, handler, cx);
+                }
             },
         )
         .flex_1()
         .w_full()
         .into_any_element();
-        let code = self.with_split_share_handle(code, cx);
+        let comment_box = self.comment_box(&theme, self.font_size / FONT_SIZE);
+        let code = self
+            .with_split_share_handle(code, cx)
+            .relative()
+            .children(comment_box);
 
         let scale = self.font_size / FONT_SIZE;
         let diff_header = self.diff_header(scale, cx);

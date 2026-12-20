@@ -2,6 +2,7 @@
 //! repo's paths start with its folder name, so the repos share one file tree.
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::thread;
 
 use jetdiff_files::ChangedFile;
@@ -90,6 +91,17 @@ impl Repos {
     ) -> Result<String, String> {
         let (repo, file) = self.repo_of(file)?;
         repo.rollback(&file, lines, before)
+    }
+
+    /// Where a path in the file tree is on disk.
+    pub fn on_disk(&self, path: &str) -> Option<PathBuf> {
+        self.members.iter().find_map(|member| {
+            let within = match &member.name {
+                Some(name) => path.strip_prefix(name.as_str())?.strip_prefix('/')?,
+                None => path,
+            };
+            Some(member.repo.root().join(within))
+        })
     }
 
     /// The repo the file is in, and the file with its path in that repo.
