@@ -1,15 +1,18 @@
 //! Collects changed paths, and whether HEAD moved, until it has been quiet. The UI asks with `take`.
 //! In a workspace each repo is watched, and the paths get the repo's name in front.
 
+mod folders;
+mod repo_watch;
+#[cfg(test)]
+mod temp_repo;
+
 use std::mem;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use jetdiff_git::{GitDirs, Repo};
-
 use crate::repos::Repos;
-use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
+use repo_watch::RepoWatch;
 
 /// A save step gives many events close together.
 const QUIET: Duration = Duration::from_millis(300);
@@ -32,6 +35,14 @@ impl Pending {
             _ => false,
         }
     }
+
+    fn add(&mut self, paths: Vec<PathBuf>, head_moved: bool) {
+        let now = Instant::now();
+        self.paths.extend(paths);
+        self.head_moved |= head_moved;
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+    }
 }
 
 /// What the watcher saw.
@@ -48,22 +59,22 @@ pub struct Watcher {
     /// Each repo's root, with its name in a workspace.
     roots: Vec<(Option<String>, PathBuf)>,
     pending: Arc<Mutex<Pending>>,
-    _watchers: Vec<RecommendedWatcher>,
+    _repo_watches: Vec<RepoWatch>,
 }
 
 impl Watcher {
     pub fn new(repos: &Repos) -> Result<Self, String> {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let mut roots = Vec::new();
-        let mut watchers = Vec::new();
+        let mut repo_watches = Vec::new();
         for (name, repo) in repos.each() {
-            watchers.push(watch(repo, pending.clone())?);
+            repo_watches.push(RepoWatch::new(repo, pending.clone())?);
             roots.push((name.map(str::to_owned), repo.root().to_owned()));
         }
         Ok(Self {
             roots,
             pending,
-            _watchers: watchers,
+            _repo_watches: repo_watches,
         })
     }
 
@@ -81,55 +92,6 @@ impl Watcher {
             DiskChange::Files(relative(&self.roots, pending.paths))
         })
     }
-}
-
-/// The git folders are ignored, since git itself writes there when we read, except for HEAD and
-/// the current branch. In a worktree they are outside the root, so they are watched too.
-fn watch(repo: &Repo, sink: Arc<Mutex<Pending>>) -> Result<RecommendedWatcher, String> {
-    let root = repo.root().to_owned();
-    let git_dirs = repo.git_dirs()?;
-    let folders = watched(&root, &git_dirs);
-    // The `.git` file of a worktree
-    let dot_git = root.join(".git");
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        let Ok(event) = res else { return };
-        // inotify reports reads, and our own reading would cause a new autoreload
-        if event.kind.is_access() {
-            return;
-        }
-        let (git_paths, paths): (Vec<_>, Vec<_>) = event
-            .paths
-            .into_iter()
-            .partition(|path| path.starts_with(&dot_git) || git_dirs.contains(path));
-        let head_moved = !git_paths.is_empty() && git_dirs.head_moved(&git_paths);
-        if paths.is_empty() && !head_moved {
-            return;
-        }
-        let now = Instant::now();
-        let mut pending = sink.lock().unwrap();
-        pending.paths.extend(paths);
-        pending.head_moved |= head_moved;
-        pending.first.get_or_insert(now);
-        pending.last = Some(now);
-    })
-    .map_err(|e| e.to_string())?;
-    for folder in folders {
-        watcher
-            .watch(&folder, RecursiveMode::Recursive)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(watcher)
-}
-
-/// The root, and the git folders that are not inside a folder already watched.
-fn watched(root: &Path, git_dirs: &GitDirs) -> Vec<PathBuf> {
-    let mut folders = vec![root.to_owned()];
-    for folder in git_dirs.folders() {
-        if !folders.iter().any(|watched| folder.starts_with(watched)) {
-            folders.push(folder.to_owned());
-        }
-    }
-    folders
 }
 
 /// With `/` as separator, as git writes them, and the repo's name in front in a workspace.
@@ -154,7 +116,80 @@ fn relative(roots: &[(Option<String>, PathBuf)], paths: Vec<PathBuf>) -> Vec<Str
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use temp_repo::TempRepo;
+
+    /// Long enough for a busy CI machine.
+    const WAIT_FOR_CHANGE: Duration = Duration::from_secs(10);
+
+    /// The paths in the next change, once it has been quiet.
+    fn next_change(watcher: &Watcher) -> Vec<String> {
+        let deadline = Instant::now() + WAIT_FOR_CHANGE;
+        loop {
+            match watcher.take() {
+                Some(DiskChange::Files(paths)) => return paths,
+                Some(DiskChange::HeadMoved) => panic!("HEAD didn't move"),
+                None => {
+                    assert!(Instant::now() < deadline, "no change");
+                    std::thread::sleep(POLL);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leaves_out_changes_in_ignored_folders() {
+        let temp_repo = TempRepo::new("ignored");
+        temp_repo.write(".gitignore", "node_modules/\n");
+        temp_repo.write("src/a.ts", "a\n");
+        temp_repo.commit();
+        temp_repo.write("node_modules/package/b.js", "b\n");
+        let watcher = Watcher::new(&Repos::one(temp_repo.repo())).unwrap();
+        temp_repo.write("node_modules/package/b.js", "changed\n");
+        temp_repo.write("src/a.ts", "changed\n");
+        assert_eq!(next_change(&watcher), ["src/a.ts"]);
+    }
+
+    #[test]
+    fn watches_a_folder_that_is_made() {
+        let temp_repo = TempRepo::new("made");
+        temp_repo.write("src/a.ts", "a\n");
+        temp_repo.commit();
+        let watcher = Watcher::new(&Repos::one(temp_repo.repo())).unwrap();
+        temp_repo.make_folder("src/new");
+        assert_eq!(next_change(&watcher), ["src/new"]);
+        temp_repo.write("src/new/b.ts", "b\n");
+        assert_eq!(next_change(&watcher), ["src/new/b.ts"]);
+    }
+
+    #[test]
+    fn watches_a_folder_that_is_removed_and_made_again() {
+        let temp_repo = TempRepo::new("made-again");
+        temp_repo.write("src/a.ts", "a\n");
+        temp_repo.commit();
+        let watcher = Watcher::new(&Repos::one(temp_repo.repo())).unwrap();
+        temp_repo.remove("src");
+        temp_repo.make_folder("src");
+        assert_eq!(next_change(&watcher), ["src", "src/a.ts"]);
+        temp_repo.write("src/b.ts", "b\n");
+        assert_eq!(next_change(&watcher), ["src/b.ts"]);
+    }
+
+    #[test]
+    fn watches_a_folder_that_is_no_longer_ignored() {
+        let temp_repo = TempRepo::new("no-longer-ignored");
+        temp_repo.write(".gitignore", "out/\n");
+        temp_repo.write("src/a.ts", "a\n");
+        temp_repo.commit();
+        temp_repo.write("out/a.txt", "a\n");
+        let watcher = Watcher::new(&Repos::one(temp_repo.repo())).unwrap();
+        temp_repo.write(".gitignore", "");
+        assert_eq!(next_change(&watcher), [".gitignore"]);
+        temp_repo.write("out/b.txt", "b\n");
+        assert_eq!(next_change(&watcher), ["out/b.txt"]);
+    }
 
     #[test]
     fn waits_until_quiet() {

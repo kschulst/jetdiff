@@ -3,6 +3,7 @@
 
 mod branch;
 mod git_dirs;
+mod ignored_folders;
 #[cfg(test)]
 mod temp_repo;
 mod workspace;

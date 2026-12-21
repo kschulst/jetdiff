@@ -8,7 +8,7 @@ The result should be the same as what `git diff` gives. That's why the crate cal
 
 The crate also decides what is compared. Branch is against the merge base with the base branch (`origin/HEAD`, else `main`, else `master`), and Local changes against HEAD. Both read Right from disk. The commit list has the branch's own commits, the ones since the merge base. On the base branch without any, it has the newest commits on HEAD, and `History::own` tells the two apart.
 
-It also knows where HEAD and the branches are kept, also in a worktree, so the watcher can tell when HEAD moves.
+It also knows where HEAD and the branches are kept, also in a worktree, so the watcher can tell when HEAD moves, and which folders git ignores, so the watcher can leave them out.
 
 ## Usage
 
