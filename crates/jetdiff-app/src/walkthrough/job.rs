@@ -3,7 +3,7 @@
 //! diff costs a hundred times more.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -81,7 +81,7 @@ impl Job {
             .command
             .split_first()
             .ok_or("The walkthrough's command is empty")?;
-        let mut child = Command::new(program)
+        let mut child = jetdiff_git::command(program)
             .args(arguments)
             .args(["-p", "--output-format", "json", "--tools", ""])
             .args(["--no-session-persistence", "--strict-mcp-config"])

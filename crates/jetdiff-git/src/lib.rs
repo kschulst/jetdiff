@@ -366,13 +366,14 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 static PATH: OnceLock<String> = OnceLock::new();
 
-/// The `PATH` to find `git` and `gh` in. An app started from the Dock has launchd's, without
-/// `/opt/homebrew/bin`, so it can give the one from the user's shell.
+/// The `PATH` to find `git`, `gh` and the walkthrough's `claude` in. An app started from the
+/// Dock has launchd's, without `/opt/homebrew/bin`, so it can give the one from the user's shell.
 pub fn set_path(path: String) {
     let _ = PATH.set(path);
 }
 
-fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+/// A `Command` that looks `program` up in the `PATH` from `set_path`.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     if let Some(path) = PATH.get() {
         cmd.env("PATH", path);
