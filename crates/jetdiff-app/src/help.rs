@@ -71,6 +71,8 @@ pub const ALL: [(&str, &[Keys]); 4] = [
         &[
             (&["v"], "split/unified"),
             (&["y"], "copy file:line"),
+            (&["c"], "comment"),
+            (&["V"], "mark lines"),
             (&["r"], "reload"),
             (&["z"], "roll back hunk"),
             ZOOM,

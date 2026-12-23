@@ -16,6 +16,8 @@ use crate::theme::{UiDiffColors, UiTheme};
 
 /// The mirrored cursor, or the cursor when the diff doesn't have focus.
 const INACTIVE_CURSOR_ROW_OPACITY: f32 = 0.4;
+/// Faint enough that the diff colors and the cursor row show through.
+const LINE_RANGE_OPACITY: f32 = 0.18;
 
 pub fn rect(x: Range<f32>, top: f32, bottom: f32) -> Bounds<Pixels> {
     Bounds::new(
@@ -102,6 +104,19 @@ pub fn paint_cursor_row(
         let numbers = geom.gutter_x(0.0..geom.gutter_layout.separator);
         window.paint_quad(fill(rect(numbers, top, bottom), theme.cursor_row_gutter));
     }
+}
+
+/// The line range for a comment, over the gutter and the text, from `top` to `bottom`.
+pub fn paint_line_range(
+    geom: &SideGeometry,
+    top: f32,
+    bottom: f32,
+    theme: &UiTheme,
+    window: &mut Window,
+) {
+    let color = theme.palette.accent.opacity(LINE_RANGE_OPACITY);
+    let whole = geom.text.start.min(geom.gutter.start)..geom.text.end.max(geom.gutter.end);
+    window.paint_quad(fill(rect(whole, top, bottom), color));
 }
 
 /// One line shaped with syntax colors and tabs expanded.

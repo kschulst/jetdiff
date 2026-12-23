@@ -149,6 +149,10 @@ _Avoid_: caret, highlighted line
 In Split, the cursor's line carried over to the other side and shown more faintly, so you see where the cursor lands if you switch side.
 _Avoid_: transferred cursor, caret, other cursor
 
+**Line range**:
+The lines from an anchor to the cursor, marked for a comment on more than one line. In Split they are on the anchor's side, in Unified they are rows. Marked with a drag, Shift-click or `V`.
+_Avoid_: selection, visual mode, marked text
+
 **Selection**:
 A choice that has been made in a list, such as the file or commit being shown. Moving the cursor does not change it.
 _Avoid_: open, shown, current

@@ -1,7 +1,7 @@
 //! Unified: one code view where deleted rows sit above the added ones, with a line
 //! number for each side in the gutter. Drawing, and which row the mouse hits.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
 use gpui::{
@@ -13,8 +13,8 @@ use jetdiff_viewmodel::{
 };
 
 use super::code_paint::{
-    HunkMinimapRects, ShapedText, mask, paint_code_background, paint_cursor_row, paint_hunk, rect,
-    shape_number,
+    HunkMinimapRects, ShapedText, mask, paint_code_background, paint_cursor_row, paint_hunk,
+    paint_line_range, rect, shape_number,
 };
 use super::fold_waves::FoldWaves;
 use super::split_side::CursorRow;
@@ -41,6 +41,8 @@ pub struct UnifiedPainter {
     pub scroll_x: f32,
     /// `line` is the row. `None` in an excerpt, which has no cursor.
     pub cursor_row: Option<CursorRow>,
+    /// The rows marked for a comment.
+    pub line_range: Option<RangeInclusive<usize>>,
     /// An excerpt is too short for one.
     pub hunk_minimap: bool,
 }
@@ -90,6 +92,7 @@ impl UnifiedPainter {
             paint_code_background(code, frame.top, frame.bottom, &self.theme, window);
             frame.paint_hunks(window);
             frame.paint_cursor_row(window);
+            frame.paint_line_range(window);
             frame.paint_folds(window);
             let widest = frame.paint_text(cache, window, cx);
             frame.paint_line_numbers(cache, window, cx);
@@ -214,6 +217,16 @@ impl Frame<'_> {
             theme,
             window,
         );
+    }
+
+    /// The content mask clips the part that is scrolled out of view.
+    fn paint_line_range(&self, window: &mut Window) {
+        let Some(rows) = &self.painter.line_range else {
+            return;
+        };
+        let top = self.row_top(*rows.start());
+        let bottom = self.row_top(*rows.end()) + self.painter.style.line_height();
+        paint_line_range(&self.geom.code, top, bottom, &self.painter.theme, window);
     }
 
     /// As on each side in Split, without a fold link.

@@ -1,6 +1,6 @@
-//! Comments on a line: `c` or a double click writes one under the cursor's line, and Enter sends
-//! it to whoever embeds the view. A comment that is sent shows under its line when the cursor is
-//! there.
+//! Comments on a line or a line range: `c` or a double click writes one under the cursor's line,
+//! and Enter sends it to whoever embeds the view. A comment that is sent shows under its line when
+//! the cursor is there.
 
 use std::ops::Range;
 
@@ -9,23 +9,33 @@ use gpui::{
     UTF16Selection, Window, div, prelude::*, px,
 };
 use jetdiff_core::side::Side;
-use jetdiff_viewmodel::{Cursor, ModeState, Viewport};
+use jetdiff_viewmodel::{Cursor, LineRange, ModeState, Viewport};
 
 use super::FileDiffView;
 use crate::theme::UiTheme;
 
-/// Sent when a comment is written. `line` is 1-based, and `code` is the text on the line.
+/// Sent when a comment is written. `line` is 1-based, and `code` is the text on the lines. On a
+/// line range, `side` and `line` are its last line and `start` its first.
 #[derive(Debug, Clone)]
 pub struct CommentWritten {
     pub path: String,
     pub side: Side,
     pub line: usize,
+    pub start: Option<CommentStart>,
     pub code: String,
     pub text: String,
 }
 
+/// The first line of a comment on a line range, 1-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommentStart {
+    pub side: Side,
+    pub line: usize,
+}
+
 pub(super) struct Draft {
     cursor: Cursor,
+    line_range: Option<LineRange>,
     text: String,
     /// What a dead key or an input method is composing, before it becomes text.
     marked: Option<String>,
@@ -71,6 +81,7 @@ impl FileDiffView {
         let (cursor, _, _) = self.cursor_with_top(viewport);
         self.draft = Some(Draft {
             cursor,
+            line_range: self.line_range(),
             text: String::new(),
             marked: None,
         });
@@ -118,27 +129,45 @@ impl FileDiffView {
         if text.is_empty() {
             return;
         }
-        let side = draft.cursor.side;
-        let path = self.paths[side.select(0, 1)].clone();
-        let code = self
-            .mode
-            .diff()
-            .line(side, draft.cursor.line)
-            .trim_end()
-            .to_owned();
+        let (start, end, code) = match &draft.line_range {
+            Some(range) => {
+                let (start, end) = self.mode.line_range_ends(range);
+                (Some(start), end, self.mode.line_range_code(range))
+            }
+            None => {
+                let code = self.mode.diff().line(draft.cursor.side, draft.cursor.line);
+                (None, draft.cursor, code.trim_end().to_owned())
+            }
+        };
         self.sent.push(Sent {
             paths: self.paths.clone(),
             cursor: draft.cursor,
             text: text.clone(),
         });
+        self.clear_line_range();
         cx.emit(CommentWritten {
-            path,
-            side,
-            line: draft.cursor.line + 1,
+            path: self.paths[end.side.select(0, 1)].clone(),
+            side: end.side,
+            line: end.line + 1,
+            start: start.map(|start| CommentStart {
+                side: start.side,
+                line: start.line + 1,
+            }),
             code,
             text,
         });
         self.show_brief("Comment sent", cx);
+    }
+
+    /// What the comment being written is on, for its heading.
+    fn draft_lines(&self, draft: &Draft) -> String {
+        match &draft.line_range {
+            Some(range) => {
+                let (start, end) = self.mode.line_range_ends(range);
+                format!("Comment on lines {}–{}", start.line + 1, end.line + 1)
+            }
+            None => "Comment".to_owned(),
+        }
     }
 
     /// Under the cursor's line: the comment being written, or the ones sent on that line.
@@ -147,7 +176,10 @@ impl FileDiffView {
         let (cursor, side, top) = self.cursor_with_top(viewport);
         let (heading, text, writing) = match &self.draft {
             Some(draft) => (
-                "Comment · Enter sends · ⇧Enter new line · Esc cancels",
+                format!(
+                    "{} · Enter sends · ⇧Enter new line · Esc cancels",
+                    self.draft_lines(draft)
+                ),
                 format!("{}{}▏", draft.text, draft.marked.as_deref().unwrap_or("")),
                 true,
             ),
@@ -161,7 +193,7 @@ impl FileDiffView {
                 if sent.is_empty() {
                     return None;
                 }
-                ("Sent", sent.join("\n\n"), false)
+                ("Sent".to_owned(), sent.join("\n\n"), false)
             }
         };
         let y = top - self.scroll.shown().y(side) + viewport.line_height;

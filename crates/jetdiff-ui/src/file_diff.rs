@@ -5,6 +5,7 @@
 mod comments;
 mod diff_header;
 mod file_controls;
+mod line_range;
 mod split_share;
 
 use std::rc::Rc;
@@ -12,8 +13,8 @@ use std::time::Instant;
 
 use gpui::{
     ClipboardItem, Context, ElementInputHandler, Entity, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent,
-    Window, actions, canvas, div, prelude::*, px,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    ScrollEvent, Window, actions, canvas, div, prelude::*, px,
 };
 use jetdiff_app::help::DIFF_KEYMAP_BAR;
 use jetdiff_app::{
@@ -23,11 +24,12 @@ use jetdiff_app::{
 use jetdiff_core::side::Side;
 use jetdiff_viewmodel::metrics::{FONT_SIZE, zoomed};
 use jetdiff_viewmodel::{
-    Command, DiffMode, FileDiff, FoldId, Horizontal, HunkMinimapMark, KeyParser, ModeState, Parsed,
-    PointerTarget, ScrollAnimator, SplitRows, SplitShare, Viewport, hunk_minimap_marks,
+    Command, DiffMode, FileDiff, FoldId, Horizontal, HunkMinimapMark, KeyCode, KeyParser,
+    ModeState, Parsed, PointerTarget, ScrollAnimator, SplitRows, SplitShare, Viewport,
+    hunk_minimap_marks,
 };
 
-pub use comments::CommentWritten;
+pub use comments::{CommentStart, CommentWritten};
 
 use crate::NAV_ANIMATION_MS;
 use crate::code_viewer::{self, CodeLayout, Painter, Shared};
@@ -75,6 +77,7 @@ pub struct FileDiffView {
     overlay: OverlaySlot,
     past_last_hunk: PastLastHunkMemory,
     draft: Option<comments::Draft>,
+    line_range_state: line_range::LineRangeState,
     /// For every file, so they show again when you come back to one.
     sent: Vec<comments::Sent>,
     /// Left and Right path for `y`. Empty when there is no file.
@@ -126,6 +129,7 @@ impl FileDiffView {
             overlay: OverlaySlot::default(),
             past_last_hunk: PastLastHunkMemory::default(),
             draft: None,
+            line_range_state: line_range::LineRangeState::default(),
             sent: Vec::new(),
             paths,
             notification_slot,
@@ -181,6 +185,7 @@ impl FileDiffView {
     pub fn set_diff(&mut self, diff: FileDiff, paths: [String; 2], cx: &mut Context<Self>) {
         self.overlay.cancel_rollback();
         self.draft = None;
+        self.clear_line_range();
         self.paths = paths;
         self.max_cols = diff.max_display_width();
         self.mode = DiffMode::new(
@@ -207,6 +212,7 @@ impl FileDiffView {
         };
         self.overlay.cancel_rollback();
         self.past_last_hunk.forget();
+        self.clear_line_range();
         self.paths = paths;
         self.max_cols = diff.max_display_width();
         self.scroll.stop(self.mode.scroll_mut());
@@ -247,6 +253,8 @@ impl FileDiffView {
         if !self.mode.diff().can_split() {
             return;
         }
+        // The anchor is a line in Split and a row in Unified
+        self.clear_line_range();
         self.scroll.stop(self.mode.scroll_mut());
         match self.viewport().filter(|_| self.initialized) {
             Some(vp) => self.mode.toggle(self.fold_unchanged, vp),
@@ -484,6 +492,19 @@ impl FileDiffView {
             cx.stop_propagation();
             return;
         }
+        let key = to_key(&ev.keystroke);
+        if key.code == KeyCode::Char('V') && !key.ctrl && !key.cmd {
+            self.keys.reset();
+            self.toggle_line_range(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.code == KeyCode::Escape && self.is_marking_lines() {
+            self.clear_line_range();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         match self.keys.feed(to_key(&ev.keystroke)) {
             Parsed::Command(cmd) => {
                 self.execute(cmd, window, cx);
@@ -508,9 +529,15 @@ impl FileDiffView {
     /// `FoldingModelSupport.MyMouseListener`: hover applies to the fold on both sides.
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let id = self.fold_at(ev.position);
-        if self.mode.set_hovered_fold(id) {
+        let hovered_changed = self.mode.set_hovered_fold(id);
+        if self.drag_line_range(ev) || hovered_changed {
             cx.notify();
         }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_line_range_drag();
+        cx.notify();
     }
 
     fn max_scroll_x(&self) -> f32 {
@@ -560,14 +587,16 @@ impl FileDiffView {
             return;
         };
         self.scroll.stop(self.mode.scroll_mut());
+        self.line_range_mouse_down(ev, target);
         self.mode.click(target);
         if self.mode.fold_at(target).is_some() {
             self.execute(Command::FoldOpen, window, cx);
         }
-        self.scroll.jump(self.mode.scroll());
         if ev.click_count == 2 {
+            self.restore_line_range();
             self.start_comment(cx);
         }
+        self.scroll.jump(self.mode.scroll());
         cx.notify();
     }
 
@@ -640,6 +669,7 @@ impl Render for FileDiffView {
 
         let theme = cx.global::<Settings>().theme;
         let focused = self.focus.is_focused(window) && window.is_window_active();
+        let line_range = self.line_range();
         let painter = self.code_layout().map(|layout| {
             let shown = self.scroll.shown();
             let scale = window.scale_factor();
@@ -652,6 +682,7 @@ impl Render for FileDiffView {
                 scale,
                 theme,
             )
+            .with_line_range(line_range.as_ref())
         });
         let hovered = self.mode.hovered_fold().is_some();
         let shared = self.shared.clone();
@@ -713,6 +744,7 @@ impl Render for FileDiffView {
             .on_action(cx.listener(Self::toggle_diff_mode))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .when(hovered, |d| d.cursor_pointer())
             .children(diff_header)

@@ -8400,3 +8400,23 @@ dependencies = [
  "syn 3.0.6",
  "winnow 1.0.4",
 ]
+
+[[patch.unused]]
+name = "jetdiff-app"
+version = "0.1.0"
+source = "git+https://github.com/kschulst/jetdiff?branch=fork#d5b436d30c5c985614396bac2062267169a6b4c5"
+
+[[patch.unused]]
+name = "jetdiff-git"
+version = "0.1.0"
+source = "git+https://github.com/kschulst/jetdiff?branch=fork#d5b436d30c5c985614396bac2062267169a6b4c5"
+
+[[patch.unused]]
+name = "jetdiff-ui"
+version = "0.1.0"
+source = "git+https://github.com/kschulst/jetdiff?branch=fork#d5b436d30c5c985614396bac2062267169a6b4c5"
+
+[[patch.unused]]
+name = "jetdiff-viewmodel"
+version = "0.1.0"
+source = "git+https://github.com/kschulst/jetdiff?branch=fork#d5b436d30c5c985614396bac2062267169a6b4c5"

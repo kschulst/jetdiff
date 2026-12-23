@@ -165,3 +165,78 @@ fn an_added_file_that_gets_a_left_side_keeps_the_cursor_in_aligned_split() {
     assert!(is_aligned_split(&mode));
     assert_eq!(mode.cursor_location(), Cursor::new(Side::Right, 30));
 }
+
+fn numbered(lines: usize) -> String {
+    (0..lines).map(|i| format!("a{i}\n")).collect()
+}
+
+fn split(left_side: &str, right_side: &str) -> DiffMode {
+    let mut mode = DiffMode::new(diff(left_side, right_side), false, false, SplitRows::Synced);
+    mode.init(VIEWPORT);
+    mode
+}
+
+#[test]
+fn line_range_from_anchor_to_cursor_in_split() {
+    let mut mode = split(&numbered(20), &numbered(20).replace("a5\n", "x\n"));
+    mode.click(PointerTarget::Line(Side::Right, 8));
+    let anchor = mode.cursor_target();
+    mode.click(PointerTarget::Line(Side::Right, 4));
+
+    let range = mode.line_range(anchor).unwrap();
+    assert_eq!(range, LineRange::Lines(Side::Right, 4..=8));
+    assert_eq!(range.lines_on(Side::Right), Some(4..=8));
+    assert_eq!(range.lines_on(Side::Left), None);
+    assert_eq!(
+        mode.line_range_ends(&range),
+        (Cursor::new(Side::Right, 4), Cursor::new(Side::Right, 8))
+    );
+    assert_eq!(mode.line_range_code(&range), "a4\nx\na6\na7\na8");
+}
+
+#[test]
+fn one_line_is_no_line_range() {
+    let mut mode = split(&numbered(20), &numbered(20).replace("a5\n", "x\n"));
+    mode.click(PointerTarget::Line(Side::Right, 8));
+    assert_eq!(mode.line_range(mode.cursor_target()), None);
+}
+
+#[test]
+fn a_cursor_on_the_other_side_counts_where_it_is_mirrored_to() {
+    let mut mode = split(&numbered(20), &numbered(20).replace("a5\n", "x\n"));
+    mode.click(PointerTarget::Line(Side::Right, 2));
+    let anchor = mode.cursor_target();
+    mode.click(PointerTarget::Line(Side::Left, 6));
+
+    assert_eq!(
+        mode.line_range(anchor),
+        Some(LineRange::Lines(Side::Right, 2..=6))
+    );
+}
+
+#[test]
+fn line_range_in_unified_follows_rows() {
+    let mut mode = split(&numbered(20), &numbered(20).replace("a5\n", "x\n"));
+    mode.toggle(false, VIEWPORT);
+    mode.click(PointerTarget::Row(4));
+    let anchor = mode.cursor_target();
+    mode.click(PointerTarget::Row(6));
+
+    let range = mode.line_range(anchor).unwrap();
+    assert_eq!(range.rows(), Some(4..=6));
+    // Row 5 is a5 deleted and row 6 is x added
+    assert_eq!(
+        mode.line_range_ends(&range),
+        (Cursor::new(Side::Right, 4), Cursor::new(Side::Right, 5))
+    );
+    assert_eq!(mode.line_range_code(&range), "a4\na5\nx");
+}
+
+#[test]
+fn an_anchor_from_the_other_diff_mode_gives_no_line_range() {
+    let mut mode = split(&numbered(20), &numbered(20).replace("a5\n", "x\n"));
+    let anchor = mode.cursor_target();
+    mode.toggle(false, VIEWPORT);
+    mode.click(PointerTarget::Row(10));
+    assert_eq!(mode.line_range(anchor), None);
+}

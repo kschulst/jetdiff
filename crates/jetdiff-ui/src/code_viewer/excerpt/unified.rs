@@ -62,6 +62,7 @@ impl UnifiedExcerpt {
             scroll_y: snap(scroll_y, window.scale_factor()),
             scroll_x,
             cursor_row: None,
+            line_range: None,
             hunk_minimap: false,
         };
         painter.paint(

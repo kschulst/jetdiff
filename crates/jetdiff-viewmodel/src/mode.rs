@@ -2,6 +2,7 @@
 //! in the window. What the UI does the same way in all diff modes goes through here, so it doesn't
 //! need to know which one is shown.
 
+mod line_range;
 mod pointer_target;
 mod split_rows;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use crate::scroll::ScrollState;
 use crate::state::{DiffState, Horizontal, Outcome};
 use crate::unified::{RowLayout, UnifiedDiff, UnifiedState};
 
+pub use line_range::LineRange;
 pub use pointer_target::PointerTarget;
 pub use split_rows::SplitRows;
 

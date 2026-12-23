@@ -1,14 +1,14 @@
 //! One side in Split: backgrounds, inline highlights, text, line numbers and the hunk minimap. Draws only
 //! what `jetdiff-viewmodel` gives, and only visible lines.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use gpui::{App, Bounds, Pixels, ShapedLine, SharedString, TextAlign, Window, fill, point, px};
 use jetdiff_viewmodel::{FileDiff, Folding, LineLayout, SideGeometry};
 
 use super::code_paint::{
-    HunkMinimapRects, ShapedText, mask, paint_code_background, paint_cursor_row, paint_hunk, rect,
-    shape_number,
+    HunkMinimapRects, ShapedText, mask, paint_code_background, paint_cursor_row, paint_hunk,
+    paint_line_range, rect, shape_number,
 };
 use super::fold_waves::FoldWaves;
 use super::visible::Visible;
@@ -35,6 +35,8 @@ pub struct SplitSide<'a> {
     pub scroll_x: f32,
     /// `None` in an excerpt, which has no cursor.
     pub cursor_row: Option<CursorRow>,
+    /// The lines marked for a comment on this side.
+    pub line_range: Option<RangeInclusive<usize>>,
     /// An excerpt is too short for one.
     pub hunk_minimap: Option<&'a HunkMinimapRects>,
 }
@@ -58,6 +60,7 @@ impl SplitSide<'_> {
             self.paint_hunk_backgrounds(&visible, window);
             // Over the diff backgrounds, otherwise it disappears in hunks
             self.paint_cursor_row(&visible, window);
+            self.paint_line_range(window);
             self.paint_folds(&visible, window);
             let widest = self.paint_text(&visible, cache, window, cx);
             self.paint_line_numbers(&visible, cache, window, cx);
@@ -141,6 +144,17 @@ impl SplitSide<'_> {
             self.theme,
             window,
         );
+    }
+
+    /// The content mask clips the part that is scrolled out of view.
+    fn paint_line_range(&self, window: &mut Window) {
+        let Some(lines) = &self.line_range else {
+            return;
+        };
+        let layout = self.layout();
+        let top = self.screen_y(layout.line_top(*lines.start()));
+        let bottom = self.screen_y(layout.line_top(*lines.end())) + self.style.line_height();
+        paint_line_range(self.geom, top, bottom, self.theme, window);
     }
 
     /// With the phase from the divider.

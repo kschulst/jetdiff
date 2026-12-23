@@ -1,6 +1,7 @@
 //! Split: two `SplitSide` with the diff divider between them. Drawing, and where on screen the sides
 //! and lines are. Added and deleted files are always shown Unified.
 
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use gpui::{App, Bounds, Pixels, Point, Window};
@@ -30,6 +31,8 @@ pub struct SplitPainter {
     pub scroll_y: [f32; 2],
     pub scroll_x: f32,
     pub cursor_rows: [CursorRow; 2],
+    /// The lines marked for a comment, on one side.
+    pub line_ranges: [Option<RangeInclusive<usize>>; 2],
     pub split_share: SplitShare,
 }
 
@@ -74,6 +77,7 @@ impl SplitPainter {
                 scroll_y: self.scroll_y[index],
                 scroll_x: self.scroll_x,
                 cursor_row: Some(self.cursor_rows[index]),
+                line_range: self.line_ranges[index].clone(),
                 hunk_minimap: Some(&hunk_minimaps[index]),
             };
             widest = widest.max(split_side.paint(&mut caches[index], window, cx));

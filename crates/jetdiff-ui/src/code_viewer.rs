@@ -16,7 +16,8 @@ use std::rc::Rc;
 use gpui::{App, Bounds, Pixels, Point, Window};
 use jetdiff_core::side::Side;
 use jetdiff_viewmodel::{
-    DiffMode, HunkMinimapMark, ModeState, PointerTarget, ScrollState, SplitShare, Viewport,
+    DiffMode, HunkMinimapMark, LineRange, ModeState, PointerTarget, ScrollState, SplitShare,
+    Viewport,
 };
 
 use self::code_paint::HunkMinimapRects;
@@ -187,6 +188,7 @@ impl Painter {
                     scroll_y: shown.y.map(|y| snap(y, scale)),
                     scroll_x,
                     cursor_rows,
+                    line_ranges: [None, None],
                     split_share: code_layout.split_share,
                 })
             }
@@ -201,9 +203,22 @@ impl Painter {
                     line: state.row,
                     active: focused,
                 }),
+                line_range: None,
                 hunk_minimap: true,
             }),
         }
+    }
+
+    /// The lines marked for a comment.
+    pub fn with_line_range(mut self, line_range: Option<&LineRange>) -> Self {
+        match &mut self {
+            Self::Split(painter) => {
+                painter.line_ranges =
+                    SIDES.map(|side| line_range.and_then(|range| range.lines_on(side)));
+            }
+            Self::Unified(painter) => painter.line_range = line_range.and_then(LineRange::rows),
+        }
+        self
     }
 
     pub fn paint(

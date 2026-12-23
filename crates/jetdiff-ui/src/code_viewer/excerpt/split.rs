@@ -85,6 +85,7 @@ impl SplitExcerpt {
                 scroll_y: scroll_y[index],
                 scroll_x,
                 cursor_row: None,
+                line_range: None,
                 hunk_minimap: None,
             };
             widest = widest.max(split_side.paint(&mut caches[index], window, cx));
