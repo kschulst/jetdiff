@@ -22,7 +22,7 @@ use gpui::{
 use jetdiff_app::Repos;
 use jetdiff_app::walkthrough::cache::Cache;
 use jetdiff_app::walkthrough::digest::CONTEXT;
-use jetdiff_app::walkthrough::{Digest, FileContent, Job, Page, Reading, Walkthrough};
+use jetdiff_app::walkthrough::{Digest, FileContent, Job, Page, Reading, Walkthrough, Writer};
 use jetdiff_files::ChangedFile;
 use jetdiff_viewmodel::metrics::FONT_SIZE;
 use jetdiff_viewmodel::{ScrollAnimator, ScrollState, SplitShare, UnifiedDiff};
@@ -53,6 +53,8 @@ pub enum WalkthroughEvent {
         path: String,
         hunk: Option<usize>,
     },
+    /// `R`: the one shown should be written again.
+    WriteAgain,
 }
 
 /// What the view can do now.
@@ -71,6 +73,8 @@ enum State {
     Unwritten,
     Writing {
         cancel: Arc<AtomicBool>,
+        /// The one shown before it was written again, which comes back if the new one fails.
+        previous: Option<Reading>,
     },
     Ready(Reading),
 }
@@ -109,6 +113,10 @@ impl Item {
 pub struct WalkthroughView {
     /// What is read, in words for the model.
     what: String,
+    /// The languages a walkthrough written before is looked for in, in this order.
+    languages: Vec<String>,
+    /// The language of the one shown, or being written.
+    language: Option<String>,
     digest: Option<Rc<Digest>>,
     /// Each digest file, ready to draw.
     diffs: Vec<Option<Rc<UnifiedDiff>>>,
@@ -133,12 +141,13 @@ pub struct WalkthroughView {
 impl EventEmitter<WalkthroughEvent> for WalkthroughView {}
 
 impl WalkthroughView {
-    /// Reads `changed_files` in the background. A walkthrough written before for the same code is
-    /// shown at once.
+    /// Reads `changed_files` in the background. A walkthrough written before for the same code, in
+    /// one of `languages`, is shown at once.
     pub fn new(
         repos: Repos,
         changed_files: Vec<ChangedFile>,
         what: String,
+        languages: Vec<String>,
         scale: f32,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -151,6 +160,8 @@ impl WalkthroughView {
         });
         Self {
             what,
+            languages,
+            language: None,
             digest: None,
             diffs: Vec::new(),
             unified: cx.global::<Settings>().unified,
@@ -189,6 +200,19 @@ impl WalkthroughView {
         matches!(self.state, State::Writing { .. })
     }
 
+    /// The language of the one shown, or being written.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    /// The settings' writer, in `language`.
+    fn writer(language: &str, cx: &App) -> Writer {
+        Writer {
+            language: language.to_owned(),
+            ..cx.global::<Settings>().walkthrough.clone()
+        }
+    }
+
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
         self.scale = scale;
         cx.notify();
@@ -216,30 +240,42 @@ impl WalkthroughView {
             })
             .collect();
         let digest = Rc::new(digest);
-        let key = cx.global::<Settings>().walkthrough.key(&digest, &self.what);
-        let cached = Cache::new()
-            .and_then(|cache| cache.read(&key))
-            .and_then(|answer| Walkthrough::from_answer(&answer, &digest).ok());
+        let cache = Cache::new();
+        let cached = self.languages.iter().find_map(|language| {
+            let key = Self::writer(language, cx).key(&digest, &self.what);
+            let answer = cache.as_ref()?.read(&key)?;
+            let walkthrough = Walkthrough::from_answer(&answer, &digest).ok()?;
+            Some((language.clone(), walkthrough))
+        });
         self.digest = Some(digest);
         match cached {
-            Some(walkthrough) => self.show(walkthrough, cx),
+            Some((language, walkthrough)) => {
+                self.language = Some(language);
+                self.show(walkthrough, cx);
+            }
             None => self.state = State::Unwritten,
         }
         cx.emit(WalkthroughEvent::Loaded);
         cx.notify();
     }
 
-    /// The answer is cached on the other thread, so it is kept if the view is gone before it comes.
-    pub fn write(&mut self, cx: &mut Context<Self>) {
+    /// Also when one is shown, which is then written again and replaced in the cache. The answer is
+    /// cached on the other thread, so it is kept if the view is gone before it comes.
+    pub fn write(&mut self, language: &str, cx: &mut Context<Self>) {
         let Some(digest) = self.digest.clone() else {
             return;
         };
-        if !matches!(self.status(), Status::CanWrite) {
+        if !matches!(self.status(), Status::CanWrite | Status::Ready) {
             return;
         }
-        let job = Job::new(&digest, &self.what, &cx.global::<Settings>().walkthrough);
+        let job = Job::new(&digest, &self.what, &Self::writer(language, cx));
         let cancel = job.canceller();
-        self.state = State::Writing { cancel };
+        let previous = match std::mem::replace(&mut self.state, State::Unwritten) {
+            State::Ready(reading) => Some(reading),
+            _ => None,
+        };
+        self.state = State::Writing { cancel, previous };
+        self.language = Some(language.to_owned());
         self._write = Some(cx.spawn(async move |this, cx| {
             let answer = cx
                 .background_executor()
@@ -267,7 +303,7 @@ impl WalkthroughView {
                 cx.emit(WalkthroughEvent::Written);
             }
             Err(error) => {
-                self.state = State::Unwritten;
+                self.back_to_previous(cx);
                 cx.emit(WalkthroughEvent::Failed(error));
             }
         }
@@ -275,11 +311,23 @@ impl WalkthroughView {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        if let State::Writing { cancel } = &self.state {
+        if let State::Writing { cancel, .. } = &self.state {
             cancel.store(true, Ordering::Relaxed);
-            self.state = State::Unwritten;
+            self.back_to_previous(cx);
             self._write = None;
             cx.notify();
+        }
+    }
+
+    /// The one shown before it was written again, or none.
+    fn back_to_previous(&mut self, cx: &mut Context<Self>) {
+        let State::Writing { previous, .. } = std::mem::replace(&mut self.state, State::Unwritten)
+        else {
+            return;
+        };
+        if let Some(reading) = previous {
+            self.state = State::Ready(reading);
+            self.page_changed(cx);
         }
     }
 
@@ -459,6 +507,11 @@ impl WalkthroughView {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &ev.keystroke;
+        if matches!(self.state, State::Ready(_)) && keystroke.key_char.as_deref() == Some("R") {
+            cx.emit(WalkthroughEvent::WriteAgain);
+            cx.stop_propagation();
+            return;
+        }
         if keystroke.modifiers.modified() {
             return;
         }
@@ -563,7 +616,7 @@ fn plural(count: usize, what: &str) -> String {
 impl Drop for WalkthroughView {
     /// A walkthrough no one will see is not paid for.
     fn drop(&mut self) {
-        if let State::Writing { cancel } = &self.state {
+        if let State::Writing { cancel, .. } = &self.state {
             cancel.store(true, Ordering::Relaxed);
         }
     }

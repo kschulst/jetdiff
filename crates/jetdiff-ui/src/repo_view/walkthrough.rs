@@ -1,6 +1,7 @@
 //! The walkthrough in the repo view: `w` shows it in place of the side panel and the diff, and
-//! back. Without one, `w` asks whether Claude should write it, and the notification slot shows the
-//! writing while the diff is read. It is kept while the same diff is shown, and while it is written.
+//! back. Without one, `w` asks whether Claude should write it and in which language, and the
+//! notification slot shows the writing while the diff is read. `R` in the walkthrough asks to write
+//! it again. It is kept while the same diff is shown, and while it is written.
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -30,7 +31,10 @@ pub(super) struct OpenWalkthrough {
 /// What the popup over the diff asks. Enter answers yes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Question {
-    Write,
+    /// `again` replaces the one that is shown.
+    Write {
+        again: bool,
+    },
     Stop,
 }
 
@@ -57,7 +61,9 @@ impl RepoView {
             let repos = self.repo_source.repos().clone();
             let files = changed_files.to_vec();
             let (description, scale) = (what.clone(), self.scale);
-            let view = cx.new(|cx| WalkthroughView::new(repos, files, description, scale, cx));
+            let languages = self.walkthrough_lookup_order(cx);
+            let view =
+                cx.new(|cx| WalkthroughView::new(repos, files, description, languages, scale, cx));
             let events = cx.subscribe_in(&view, window, Self::walkthrough_event);
             let redraw = cx.observe(&view, |_, _, cx| cx.notify());
             self.walkthrough = Some(OpenWalkthrough {
@@ -115,25 +121,54 @@ impl RepoView {
     pub(super) fn question_text(&self, question: Question, cx: &gpui::App) -> SharedString {
         let model = &cx.global::<Settings>().walkthrough.model;
         match question {
-            Question::Write => format!(
-                "Write a step-by-step walkthrough of this diff with Claude {model}? It can take a few minutes."
+            Question::Write { again: false } => format!(
+                "Write a step-by-step walkthrough of this diff with Claude {model}? It can take a few minutes. Tab switches the language."
+            )
+            .into(),
+            Question::Write { again: true } => format!(
+                "Write the walkthrough again with Claude {model}? It replaces the one shown, which comes back if writing fails or is stopped. Tab switches the language."
             )
             .into(),
             Question::Stop => "Stop writing the walkthrough?".into(),
         }
     }
 
-    /// While the popup is open, Enter answers yes and any other key no. Esc and `w` come as
-    /// actions, which close it too.
-    pub(super) fn answer(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The language buttons, for a question that writes.
+    pub(super) fn question_choice(
+        &self,
+        question: Question,
+        palette: &crate::theme::UiPalette,
+        cx: &Context<Self>,
+    ) -> Option<gpui::Div> {
+        matches!(question, Question::Write { .. })
+            .then(|| self.walkthrough_language_switch(palette, self.scale, cx))
+    }
+
+    /// While the popup is open, Enter answers yes, Tab, ← and → switch the language when there is
+    /// one to choose, and any other key answers no. Esc and `w` come as actions, which close it too.
+    pub(super) fn answer(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(question) = self.question.take() else {
             return;
         };
         cx.stop_propagation();
         let keystroke = &ev.keystroke;
+        let switch = match keystroke.key.as_str() {
+            "tab" | "right" => Some(!keystroke.modifiers.shift),
+            "left" => Some(false),
+            _ => None,
+        };
+        if let (Question::Write { .. }, Some(forward)) = (question, switch) {
+            self.question = Some(question);
+            return self.step_walkthrough_language(forward, cx);
+        }
         if keystroke.key == "enter" && !keystroke.modifiers.modified() {
             match question {
-                Question::Write => self.write_walkthrough(cx),
+                Question::Write { .. } => self.write_walkthrough(window, cx),
                 Question::Stop => self.stop_walkthrough(cx),
             }
         }
@@ -158,7 +193,7 @@ impl RepoView {
                 walkthrough.shown = true;
                 window.focus(&walkthrough.view.focus_handle(cx), cx);
             }
-            Status::CanWrite => self.question = Some(Question::Write),
+            Status::CanWrite => self.question = Some(Question::Write { again: false }),
             Status::Writing => self.question = Some(Question::Stop),
             Status::CantWrite(reason) => self.show_brief(Notification::info(reason), cx),
         }
@@ -198,17 +233,42 @@ impl RepoView {
                 self.close_walkthrough(window, cx);
                 self.open(path, *hunk, cx);
             }
+            WalkthroughEvent::WriteAgain => {
+                // The language of the one shown is chosen, since a walkthrough found in the cache
+                // may be in another
+                let shown = self
+                    .walkthrough
+                    .as_ref()
+                    .and_then(|walkthrough| walkthrough.view.read(cx).language())
+                    .map(str::to_owned);
+                if let Some(language) = shown {
+                    self.walkthrough_language = Some(language);
+                }
+                self.question = Some(Question::Write { again: true });
+                cx.notify();
+            }
         }
     }
 
-    fn write_walkthrough(&mut self, cx: &mut Context<Self>) {
+    /// The diff is shown while it is written, as the first time.
+    fn write_walkthrough(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.walkthrough.is_none() {
+            return;
+        }
+        self.close_walkthrough(window, cx);
+        let language = self.walkthrough_language(cx);
         let Some(walkthrough) = &self.walkthrough else {
             return;
         };
-        walkthrough.view.update(cx, |view, cx| view.write(cx));
+        walkthrough
+            .view
+            .update(cx, |view, cx| view.write(&language.name, cx));
         let model = &cx.global::<Settings>().walkthrough.model;
         let progress = Progress::new(
-            format!("Writing a walkthrough with Claude {model}…"),
+            format!(
+                "Writing a walkthrough in {} with Claude {model}…",
+                language.label
+            ),
             Instant::now(),
         );
         self.show_progress(Some(progress), cx);

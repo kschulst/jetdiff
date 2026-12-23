@@ -19,6 +19,16 @@ const TEXT_SIZE: f32 = 13.;
 const LABEL_GAP: f32 = 4.;
 
 pub fn confirm_dialog(question: impl Into<SharedString>, palette: &UiPalette, scale: f32) -> Div {
+    confirm_dialog_with(question, None, palette, scale)
+}
+
+/// With `choice` between the question and the keys, like buttons for what to answer yes with.
+pub fn confirm_dialog_with(
+    question: impl Into<SharedString>,
+    choice: Option<Div>,
+    palette: &UiPalette,
+    scale: f32,
+) -> Div {
     let scaled = |size: f32| px(size * scale);
     div()
         .absolute()
@@ -44,6 +54,7 @@ pub fn confirm_dialog(question: impl Into<SharedString>, palette: &UiPalette, sc
                 .text_size(scaled(TEXT_SIZE))
                 .text_color(palette.primary)
                 .child(question.into())
+                .children(choice)
                 .child(
                     div()
                         .flex()

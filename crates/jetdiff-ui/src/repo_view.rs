@@ -8,6 +8,7 @@ mod side_panel;
 #[cfg(test)]
 mod tests;
 mod walkthrough;
+mod walkthrough_language;
 
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable, Render, Subscription, Task, Window,
@@ -21,7 +22,7 @@ use jetdiff_app::{
 use jetdiff_viewmodel::metrics::FONT_SIZE;
 
 use crate::commit_list::{CommitList, SelectRow};
-use crate::confirm_dialog::confirm_dialog;
+use crate::confirm_dialog::confirm_dialog_with;
 use crate::file_diff::{
     CommentWritten, FileDiffView, ResetZoom, Rollback, ZoomIn, ZoomOut, Zoomed,
 };
@@ -78,6 +79,8 @@ pub struct RepoView {
     landing: Option<Landing>,
     /// The popup over the diff, about the walkthrough.
     question: Option<walkthrough::Question>,
+    /// The language the last walkthrough was asked for in. `None` is the settings' language.
+    walkthrough_language: Option<String>,
     scale: f32,
     side_panel_open: bool,
     /// The sections in the side panel can be closed to just the heading.
@@ -145,6 +148,7 @@ impl RepoView {
             walkthrough: None,
             landing: None,
             question: None,
+            walkthrough_language: None,
             scale: 1.,
             side_panel_open: cx.global::<Settings>().side_panel_open,
             files_open: true,
@@ -400,7 +404,13 @@ impl Render for RepoView {
         let walkthrough = self.walkthrough_view();
         let theme = cx.global::<Settings>().theme;
         let question = self.question.map(|question| {
-            confirm_dialog(self.question_text(question, cx), &theme.palette, self.scale)
+            let choice = self.question_choice(question, &theme.palette, cx);
+            confirm_dialog_with(
+                self.question_text(question, cx),
+                choice,
+                &theme.palette,
+                self.scale,
+            )
         });
         let settings = cx.global::<Settings>();
         let keys = match (walkthrough.is_some(), settings.compact_keymap_bar) {

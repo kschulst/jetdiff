@@ -16,12 +16,13 @@ pub const DIFF_KEYMAP_BAR: [Keys; 6] = [
 pub const COMPACT_KEYMAP_BAR: [Keys; 1] = [(&["?"], "all keys")];
 
 /// No `?`, since the help is not shown in the walkthrough.
-pub const WALKTHROUGH_KEYMAP_BAR: [Keys; 7] = [
+pub const WALKTHROUGH_KEYMAP_BAR: [Keys; 8] = [
     (&["Tab", "⇧Tab"], "step"),
     (&["j", "k"], "scroll"),
     (&["n", "p"], "hunk"),
     (&["Enter"], "open in diff"),
     (&["v"], "split/unified"),
+    (&["R"], "write again"),
     (&["w"], "diff"),
     (&["q"], "quit"),
 ];
