@@ -40,6 +40,7 @@ impl Repo {
                 can_rollback: false,
                 branch_log: None,
                 branch_name: name,
+                pull_request: None,
             });
         };
         let merge_base = base.as_deref().and_then(|base| {
@@ -66,6 +67,7 @@ impl Repo {
             can_rollback: false,
             branch_log,
             branch_name: name,
+            pull_request: None,
         })
     }
 

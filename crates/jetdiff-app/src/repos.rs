@@ -57,6 +57,14 @@ impl Repos {
             .all(|member| member.repo.reads_working_tree())
     }
 
+    /// The repo when the repo source is a PR, which is always one repo.
+    pub fn pull_request(&self) -> Option<&Repo> {
+        match self.members.as_slice() {
+            [member] if member.repo.as_pull_request().is_some() => Some(&member.repo),
+            _ => None,
+        }
+    }
+
     pub fn can_rollback(&self) -> bool {
         self.members.iter().all(|member| member.repo.can_rollback())
     }

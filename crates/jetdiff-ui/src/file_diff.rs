@@ -2,6 +2,7 @@
 //! This is where the parts that need GPUI live: keys, mouse, animation toward the target and zoom.
 //! The diff header sits above it.
 
+mod comment_target;
 mod comments;
 mod diff_header;
 mod file_controls;
@@ -29,6 +30,7 @@ use jetdiff_viewmodel::{
     hunk_minimap_marks,
 };
 
+pub use comment_target::CommentTarget;
 pub use comments::{CommentStart, CommentWritten};
 
 use crate::NAV_ANIMATION_MS;
@@ -78,6 +80,10 @@ pub struct FileDiffView {
     past_last_hunk: PastLastHunkMemory,
     draft: Option<comments::Draft>,
     line_range_state: line_range::LineRangeState,
+    /// The PR's number when the diff is one, so comments can go onto it.
+    pull_request: Option<u32>,
+    /// For the next comment too.
+    comment_target: CommentTarget,
     /// For every file, so they show again when you come back to one.
     sent: Vec<comments::Sent>,
     /// Left and Right path for `y`. Empty when there is no file.
@@ -130,6 +136,8 @@ impl FileDiffView {
             past_last_hunk: PastLastHunkMemory::default(),
             draft: None,
             line_range_state: line_range::LineRangeState::default(),
+            pull_request: None,
+            comment_target: CommentTarget::default(),
             sent: Vec::new(),
             paths,
             notification_slot,
@@ -704,7 +712,7 @@ impl Render for FileDiffView {
         .flex_1()
         .w_full()
         .into_any_element();
-        let comment_box = self.comment_box(&theme, self.font_size / FONT_SIZE);
+        let comment_box = self.comment_box(&theme, self.font_size / FONT_SIZE, cx);
         let code = self
             .with_split_share_handle(code, cx)
             .relative()

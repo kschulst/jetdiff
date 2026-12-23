@@ -4,6 +4,7 @@
 mod branch;
 mod git_dirs;
 mod ignored_folders;
+mod review_comment;
 #[cfg(test)]
 mod temp_repo;
 mod workspace;
@@ -18,6 +19,7 @@ use jetdiff_files::{ChangedFile, FileStatus};
 
 use branch::BranchLog;
 pub use git_dirs::GitDirs;
+pub use review_comment::{ReviewComment, ReviewSide};
 pub use workspace::workspace_repos;
 
 /// The commits in the commit list.
@@ -39,7 +41,7 @@ pub struct Commit {
 }
 
 /// A link like `https://github.com/owner/repo/pull/12`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequest {
     pub url: String,
     /// `owner/repo`.
@@ -77,6 +79,8 @@ pub struct Repo {
     branch_log: Option<BranchLog>,
     /// Only for Branch, read with the rest.
     branch_name: Option<String>,
+    /// Only for a PR, whose head is Right, so review comments go on what is shown.
+    pull_request: Option<PullRequest>,
 }
 
 impl Repo {
@@ -95,6 +99,7 @@ impl Repo {
             can_rollback: false,
             branch_log: None,
             branch_name: None,
+            pull_request: None,
         })
     }
 
@@ -154,6 +159,7 @@ impl Repo {
             can_rollback: false,
             branch_log: None,
             branch_name: None,
+            pull_request: Some(pr.clone()),
         })
     }
 
@@ -176,6 +182,7 @@ impl Repo {
             can_rollback: true,
             branch_log: None,
             branch_name: None,
+            pull_request: None,
         })
     }
 

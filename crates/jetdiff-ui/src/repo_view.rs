@@ -3,6 +3,7 @@
 //! files change on disk or HEAD moves. `w` shows the walkthrough in place of the diff, and its
 //! contents in the side panel. The keymap bar spans the window under both.
 
+mod review_comment;
 mod side_panel;
 #[cfg(test)]
 mod tests;
@@ -112,15 +113,8 @@ impl RepoView {
             cx.subscribe(&diff, |this, _, e: &PastLastHunk, cx| {
                 this.past_last_hunk(e, cx)
             }),
-            // On with the path from the repo's root, which only the repo view knows
             cx.subscribe(&diff, |this, _, e: &CommentWritten, cx| {
-                let Some(path) = this.repo_source.repos().on_disk(&e.path) else {
-                    return;
-                };
-                cx.emit(CommentWritten {
-                    path: path.display().to_string(),
-                    ..e.clone()
-                })
+                this.comment_written(e, cx)
             }),
         ];
 
@@ -161,6 +155,9 @@ impl RepoView {
             _read: None,
             _subscriptions: subscriptions,
         };
+        let pull_request = view.pull_request_number();
+        view.diff
+            .update(cx, |diff, _| diff.set_pull_request(pull_request));
         view.zoomed(cx.global::<Settings>().font_size, cx);
         view.load(cx);
         view

@@ -1,6 +1,6 @@
 //! Comments on a line or a line range: `c` or a double click writes one under the cursor's line,
-//! and Enter sends it to whoever embeds the view. A comment that is sent shows under its line when
-//! the cursor is there.
+//! and Enter sends it to whoever embeds the view or onto the PR, as `comment_target` says. A
+//! comment that is sent shows under its line when the cursor is there.
 
 use std::ops::Range;
 
@@ -12,10 +12,12 @@ use jetdiff_core::side::Side;
 use jetdiff_viewmodel::{Cursor, LineRange, ModeState, Viewport};
 
 use super::FileDiffView;
+use super::comment_target::CommentTarget;
 use crate::theme::UiTheme;
 
 /// Sent when a comment is written. `line` is 1-based, and `code` is the text on the lines. On a
-/// line range, `side` and `line` are its last line and `start` its first.
+/// line range, `side` and `line` are its last line and `start` its first. For the PR, `path` is
+/// the file in the PR's head, or on Left for a deleted file.
 #[derive(Debug, Clone)]
 pub struct CommentWritten {
     pub path: String,
@@ -24,6 +26,7 @@ pub struct CommentWritten {
     pub start: Option<CommentStart>,
     pub code: String,
     pub text: String,
+    pub target: CommentTarget,
 }
 
 /// The first line of a comment on a line range, 1-based.
@@ -101,7 +104,12 @@ impl FileDiffView {
         match k.key.as_str() {
             "escape" => self.draft = None,
             "enter" if k.modifiers.shift => draft.text.push('\n'),
-            "enter" => self.send_comment(cx),
+            "enter" if platform && self.pull_request.is_some() => {
+                self.send_comment(CommentTarget::PullRequest, cx)
+            }
+            "enter" if k.modifiers.alt => self.send_comment(CommentTarget::Embedder, cx),
+            "enter" => self.send_comment(self.comment_target(), cx),
+            "tab" => self.switch_comment_target(cx),
             "backspace" => {
                 draft.text.pop();
             }
@@ -121,7 +129,7 @@ impl FileDiffView {
         true
     }
 
-    fn send_comment(&mut self, cx: &mut Context<Self>) {
+    fn send_comment(&mut self, target: CommentTarget, cx: &mut Context<Self>) {
         let Some(draft) = self.draft.take() else {
             return;
         };
@@ -145,8 +153,14 @@ impl FileDiffView {
             text: text.clone(),
         });
         self.clear_line_range();
+        let path = match target {
+            CommentTarget::Embedder => &self.paths[end.side.select(0, 1)],
+            // GitHub has one path per file, the one in the head
+            CommentTarget::PullRequest if self.paths[1].is_empty() => &self.paths[0],
+            CommentTarget::PullRequest => &self.paths[1],
+        };
         cx.emit(CommentWritten {
-            path: self.paths[end.side.select(0, 1)].clone(),
+            path: path.clone(),
             side: end.side,
             line: end.line + 1,
             start: start.map(|start| CommentStart {
@@ -155,8 +169,12 @@ impl FileDiffView {
             }),
             code,
             text,
+            target,
         });
-        self.show_brief("Comment sent", cx);
+        // The PR's answer comes later, from whoever posts it
+        if target == CommentTarget::Embedder {
+            self.show_brief("Comment sent", cx);
+        }
     }
 
     /// What the comment being written is on, for its heading.
@@ -171,13 +189,23 @@ impl FileDiffView {
     }
 
     /// Under the cursor's line: the comment being written, or the ones sent on that line.
-    pub(super) fn comment_box(&self, theme: &UiTheme, scale: f32) -> Option<Div> {
+    pub(super) fn comment_box(
+        &self,
+        theme: &UiTheme,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let viewport = self.viewport()?;
         let (cursor, side, top) = self.cursor_with_top(viewport);
+        let switch_keys = if self.pull_request.is_some() {
+            " · Tab switches"
+        } else {
+            ""
+        };
         let (heading, text, writing) = match &self.draft {
             Some(draft) => (
                 format!(
-                    "{} · Enter sends · ⇧Enter new line · Esc cancels",
+                    "{}{switch_keys} · Enter sends · ⇧Enter new line · Esc cancels",
                     self.draft_lines(draft)
                 ),
                 format!("{}{}▏", draft.text, draft.marked.as_deref().unwrap_or("")),
@@ -202,6 +230,20 @@ impl FileDiffView {
         }
         let palette = theme.palette;
         let scaled = |size: f32| px(size * scale);
+        let switch = writing
+            .then(|| self.comment_target_switch(&palette, scale, cx))
+            .flatten();
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap(scaled(8.))
+            .children(switch)
+            .child(
+                div()
+                    .text_size(scaled(11.))
+                    .text_color(palette.muted)
+                    .child(heading),
+            );
         Some(
             div()
                 .absolute()
@@ -221,12 +263,7 @@ impl FileDiffView {
                 } else {
                     palette.border
                 })
-                .child(
-                    div()
-                        .text_size(scaled(11.))
-                        .text_color(palette.muted)
-                        .child(heading),
-                )
+                .child(heading)
                 .child(div().text_color(palette.primary).child(text)),
         )
     }

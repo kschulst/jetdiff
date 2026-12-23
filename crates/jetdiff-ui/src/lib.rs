@@ -30,7 +30,9 @@ mod theme;
 mod walkthrough_view;
 mod watcher;
 
-pub use file_diff::{CommentStart, CommentWritten, ResetZoom, ToggleDiffMode, ZoomIn, ZoomOut};
+pub use file_diff::{
+    CommentStart, CommentTarget, CommentWritten, ResetZoom, ToggleDiffMode, ZoomIn, ZoomOut,
+};
 pub use file_pair_view::FilePairView;
 pub use help::{HideHelp, ToggleHelp};
 pub use icons::Assets;
