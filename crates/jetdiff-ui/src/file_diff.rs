@@ -31,6 +31,7 @@ use jetdiff_viewmodel::{
 };
 
 pub use comment_target::CommentTarget;
+pub(crate) use comment_target::target_switch;
 pub use comments::{CommentStart, CommentWritten};
 
 use crate::NAV_ANIMATION_MS;

@@ -2,7 +2,7 @@
 //! choice is kept for the next comment. Tab or a click switches it in the comment being written,
 //! and Cmd-Enter and Alt-Enter send one comment to the PR or to the embedder without switching.
 
-use gpui::{Context, Div};
+use gpui::{App, Context, Div};
 
 use super::FileDiffView;
 use crate::button_group::{self, Button};
@@ -56,23 +56,34 @@ impl FileDiffView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let number = self.pull_request?;
-        let target = self.comment_target();
-        let button = |label: String, choice: CommentTarget| {
-            let view = cx.entity().downgrade();
-            Button::new(label, move |_, _, cx| {
+        let view = cx.entity().downgrade();
+        Some(target_switch(
+            number,
+            self.comment_target(),
+            move |choice, cx| {
                 let _ = view.update(cx, |view, cx| view.set_comment_target(choice, cx));
-            })
-            .active(target == choice)
-        };
-        let buttons = vec![
-            button("Claude".to_owned(), CommentTarget::Embedder),
-            button(format!("PR #{number}"), CommentTarget::PullRequest),
-        ];
-        Some(button_group::group(
-            "comment_target",
-            buttons,
+            },
             palette,
             scale,
         ))
     }
+}
+
+/// Claude or the PR, with the one that is chosen filled. The walkthrough has the same.
+pub(crate) fn target_switch(
+    number: u32,
+    target: CommentTarget,
+    choose: impl Fn(CommentTarget, &mut App) + Clone + 'static,
+    palette: &UiPalette,
+    scale: f32,
+) -> Div {
+    let button = |label: String, choice: CommentTarget| {
+        let choose = choose.clone();
+        Button::new(label, move |_, _, cx| choose(choice, cx)).active(target == choice)
+    };
+    let buttons = vec![
+        button("Claude".to_owned(), CommentTarget::Embedder),
+        button(format!("PR #{number}"), CommentTarget::PullRequest),
+    ];
+    button_group::group("comment_target", buttons, palette, scale)
 }

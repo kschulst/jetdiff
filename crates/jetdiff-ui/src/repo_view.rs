@@ -452,11 +452,12 @@ impl Render for RepoView {
                     .child(div().flex_1().min_h_0().child(main))
                     .child(keymap_bar),
             );
-        let context = if self.diff.read(cx).is_writing_comment() {
-            "jetdiff_comment"
-        } else {
-            KEY_CONTEXT
-        };
+        let context =
+            if self.diff.read(cx).is_writing_comment() || self.is_writing_walkthrough_comment(cx) {
+                "jetdiff_comment"
+            } else {
+                KEY_CONTEXT
+            };
         div()
             .key_context(context)
             .relative()

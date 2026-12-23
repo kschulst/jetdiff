@@ -3,6 +3,7 @@
 //! walkthrough when asked to, while the diff is shown. Whoever shows it asks first and tells how it
 //! goes.
 
+mod comments;
 mod contents;
 mod notes;
 mod overview;
@@ -16,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Render, ScrollHandle, Task,
-    Window, div, point, prelude::*, px,
+    App, Context, ElementInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Render,
+    ScrollHandle, Task, Window, canvas, div, point, prelude::*, px,
 };
 use jetdiff_app::Repos;
 use jetdiff_app::walkthrough::cache::Cache;
@@ -29,6 +30,7 @@ use jetdiff_viewmodel::{ScrollAnimator, ScrollState, SplitShare, UnifiedDiff};
 
 use crate::NAV_ANIMATION_MS;
 use crate::code_viewer::Excerpt;
+use crate::file_diff::{CommentTarget, CommentWritten};
 use crate::help::HideHelp;
 use crate::repo_view::{NextFile, PrevFile};
 use crate::settings::Settings;
@@ -134,11 +136,17 @@ pub struct WalkthroughView {
     style: Option<TextStyle>,
     scale: f32,
     focus: FocusHandle,
+    draft: Option<comments::Draft>,
+    /// The PR's number when the walkthrough is of one, so comments can go onto it.
+    pull_request: Option<u32>,
+    /// For the next comment too.
+    comment_target: CommentTarget,
     _load: Task<()>,
     _write: Option<Task<()>>,
 }
 
 impl EventEmitter<WalkthroughEvent> for WalkthroughView {}
+impl EventEmitter<CommentWritten> for WalkthroughView {}
 
 impl WalkthroughView {
     /// Reads `changed_files` in the background. A walkthrough written before for the same code, in
@@ -174,6 +182,9 @@ impl WalkthroughView {
             style: None,
             scale,
             focus: cx.focus_handle(),
+            draft: None,
+            pull_request: None,
+            comment_target: CommentTarget::default(),
             _load: load,
             _write: None,
         }
@@ -507,6 +518,20 @@ impl WalkthroughView {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &ev.keystroke;
+        if self.draft.is_some() {
+            if self.comment_key(keystroke, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if matches!(self.state, State::Ready(_))
+            && keystroke.key == "c"
+            && !keystroke.modifiers.modified()
+        {
+            self.start_comment(cx);
+            cx.stop_propagation();
+            return;
+        }
         if matches!(self.state, State::Ready(_)) && keystroke.key_char.as_deref() == Some("R") {
             cx.emit(WalkthroughEvent::WriteAgain);
             cx.stop_propagation();
@@ -634,7 +659,21 @@ impl Render for WalkthroughView {
         self.animate_scroll(window);
         let body = self.ready(cx);
         let palette = cx.global::<Settings>().theme.palette;
+        let comment_box = self.comment_box(&palette, cx);
+        // Typed text goes to the comment through the platform's input while one is written
+        let input = self.is_writing_comment().then(|| {
+            let (view, focus) = (cx.entity(), self.focus.clone());
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx)
+                },
+            )
+            .absolute()
+            .size_full()
+        });
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -647,5 +686,7 @@ impl Render for WalkthroughView {
             .on_action(cx.listener(|this, _: &PrevFile, _, cx| this.step_by(false, cx)))
             .on_action(cx.listener(|_, _: &HideHelp, _, cx| cx.emit(WalkthroughEvent::Close)))
             .child(body)
+            .children(input)
+            .children(comment_box)
     }
 }

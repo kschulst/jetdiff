@@ -11,7 +11,7 @@ use jetdiff_app::{Notification, Progress};
 use jetdiff_files::ChangedFile;
 
 use super::RepoView;
-use crate::file_diff::ToggleDiffMode;
+use crate::file_diff::{CommentWritten, ToggleDiffMode};
 use crate::settings::Settings;
 use crate::walkthrough_view::{Status, WalkthroughEvent, WalkthroughView};
 
@@ -24,6 +24,8 @@ pub(super) struct OpenWalkthrough {
     /// `w` was pressed while the diff was read, so it is shown or asked about when it is.
     opening: bool,
     _events: gpui::Subscription,
+    /// Comments go on as the diff's do.
+    _comments: gpui::Subscription,
     /// Its contents are drawn in the side panel, so the repo view draws again with it.
     _redraw: gpui::Subscription,
 }
@@ -64,7 +66,12 @@ impl RepoView {
             let languages = self.walkthrough_lookup_order(cx);
             let view =
                 cx.new(|cx| WalkthroughView::new(repos, files, description, languages, scale, cx));
+            let pull_request = self.pull_request_number();
+            view.update(cx, |view, _| view.set_pull_request(pull_request));
             let events = cx.subscribe_in(&view, window, Self::walkthrough_event);
+            let comments = cx.subscribe(&view, |this, _, e: &CommentWritten, cx| {
+                this.comment_written(e, cx)
+            });
             let redraw = cx.observe(&view, |_, _, cx| cx.notify());
             self.walkthrough = Some(OpenWalkthrough {
                 view,
@@ -73,10 +80,17 @@ impl RepoView {
                 shown: false,
                 opening: false,
                 _events: events,
+                _comments: comments,
                 _redraw: redraw,
             });
         }
         self.open_walkthrough(window, cx);
+    }
+
+    /// The keys for writing go to the comment, not to the bindings around it.
+    pub(super) fn is_writing_walkthrough_comment(&self, cx: &gpui::App) -> bool {
+        self.walkthrough_view()
+            .is_some_and(|view| view.read(cx).is_writing_comment())
     }
 
     pub(super) fn walkthrough_view(&self) -> Option<Entity<WalkthroughView>> {
